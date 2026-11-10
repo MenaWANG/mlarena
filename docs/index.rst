@@ -24,6 +24,7 @@ The :doc:`api` is generated from the package's current docstrings.
    api
    upgrading
    contributing
+   dependency-policy
    publishing
 
 Source code and issues are available on

@@ -47,6 +47,10 @@ Release metadata
 ----------------
 
 Package metadata and the release version live in ``pyproject.toml``.
+Before every version bump, including patch releases, read :doc:`dependency-policy`
+and complete its per-release checklist. Keep development dependencies, published
+installation constraints, and compatibility evidence separate.
+
 Record release changes in ``CHANGELOG.md`` and migration steps in
 ``docs/upgrading.md``.
 

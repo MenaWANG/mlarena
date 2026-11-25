@@ -8,7 +8,11 @@ import pandas as pd
 import seaborn as sns
 from sklearn.metrics import mean_squared_error
 from sklearn.model_selection import train_test_split
-from statsmodels.stats.power import tt_solve_power, zt_ind_solve_power
+from statsmodels.stats.power import (
+    tt_ind_solve_power,
+    tt_solve_power,
+    zt_ind_solve_power,
+)
 from statsmodels.stats.proportion import proportion_effectsize
 
 import mlarena.utils.plot_utils as put
@@ -707,6 +711,96 @@ def calculate_group_thresholds(
     return pd.DataFrame(results)
 
 
+def _solve_numeric_t_test_power(
+    *,
+    effect_size: Optional[float],
+    sample_size: Optional[int],
+    alpha: float,
+    power: Optional[float],
+    alternative: str,
+    test_type: str = "two_sample",
+) -> float:
+    """
+    Solve for sample size, power, or effect size for a t-test.
+
+    Pass exactly one of ``effect_size``, ``sample_size``, and ``power`` as
+    ``None`` to solve for that quantity.
+
+    Parameters
+    ----------
+    effect_size : float or None
+        Standardized mean difference (Cohen's d). For paired tests, use the
+        standard deviation of the within-pair differences.
+    sample_size : int or None
+        Number of observations per group for an independent two-sample test
+        with equal group sizes, number of observations for a one-sample test,
+        or number of pairs for a paired test.
+    alpha : float
+        Significance level (Type I error rate).
+    power : float or None
+        Probability of rejecting the null hypothesis at the given effect size.
+    alternative : {"two-sided", "greater", "less", "larger", "smaller"}
+        Test direction. "greater" and "less" are aliases for "larger" and
+        "smaller", respectively.
+    test_type : {"two_sample", "one_sample", "paired"}, default="two_sample"
+        Design that determines which statsmodels solver to use.
+
+    Returns
+    -------
+    float
+        Value of the parameter passed as ``None``. Sample size is returned
+        before rounding.
+
+    Raises
+    ------
+    ValueError
+        If the test type or alternative is unsupported, or a one-sided
+        sample-size calculation uses a zero effect or an effect in the
+        opposite direction.
+    """
+    if test_type not in ("two_sample", "one_sample", "paired"):
+        raise ValueError(f"Invalid test_type: {test_type}")
+
+    alternatives = {
+        "two-sided": "two-sided",
+        "greater": "larger",
+        "larger": "larger",
+        "less": "smaller",
+        "smaller": "smaller",
+    }
+    if alternative not in alternatives:
+        raise ValueError(f"Invalid alternative: {alternative}")
+    solver_alternative = alternatives[alternative]
+
+    if sample_size is None and effect_size is not None:
+        if (solver_alternative == "larger" and effect_size <= 0) or (
+            solver_alternative == "smaller" and effect_size >= 0
+        ):
+            raise ValueError("Effect size must match the direction of the alternative")
+
+    if test_type == "two_sample":
+        return float(
+            tt_ind_solve_power(
+                effect_size=effect_size,
+                nobs1=sample_size,
+                alpha=alpha,
+                power=power,
+                ratio=1,
+                alternative=solver_alternative,
+            )
+        )
+
+    return float(
+        tt_solve_power(
+            effect_size=effect_size,
+            nobs=sample_size,
+            alpha=alpha,
+            power=power,
+            alternative=solver_alternative,
+        )
+    )
+
+
 def power_analysis_numeric(
     effect_size: float,
     sample_size_per_group: int,
@@ -720,9 +814,12 @@ def power_analysis_numeric(
     Parameters
     ----------
     effect_size : float
-        Cohen's d effect size (standardized difference between groups)
+        Standardized mean difference. For a paired test, standardize by the
+        standard deviation of the within-pair differences.
     sample_size_per_group : int
-        Sample size per group
+        Sample size per group for an independent two-sample test with equal
+        group sizes, number of observations for a one-sample test, or number
+        of pairs for a paired test.
     alpha : float, default=0.05
         Type I error rate (significance level)
     test_type : str, default="two_sample"
@@ -748,23 +845,17 @@ def power_analysis_numeric(
     if sample_size_per_group < 2:
         raise ValueError("Sample size per group must be at least 2")
 
-    if test_type not in ["two_sample", "one_sample", "paired"]:
-        raise ValueError(f"Invalid test_type: {test_type}")
-
-    if alternative not in ["two-sided", "greater", "less"]:
-        raise ValueError(f"Invalid alternative: {alternative}")
-
-    # Calculate power using tt_solve_power
-    power = tt_solve_power(
+    power = _solve_numeric_t_test_power(
         effect_size=effect_size,
-        nobs=sample_size_per_group,
+        sample_size=sample_size_per_group,
         alpha=alpha,
-        power=None,  # Solve for power
+        power=None,
         alternative=alternative,
+        test_type=test_type,
     )
 
     return {
-        "power": float(power),
+        "power": power,
         "effect_size": effect_size,
         "alpha": alpha,
         "sample_size_per_group": sample_size_per_group,
@@ -854,7 +945,9 @@ def sample_size_numeric(
     Parameters
     ----------
     effect_size : float
-        Cohen's d effect size to detect
+        Cohen's d effect size to detect. Use a positive value for "greater"
+        and a negative value for "less". For a paired test, standardize by
+        the standard deviation of the within-pair differences.
     power : float, default=0.8
         Desired statistical power (1 - Type II error rate).
         Common values: 0.7 (exploration), 0.8 (standard), 0.9 (high-stakes)
@@ -868,7 +961,10 @@ def sample_size_numeric(
     Returns
     -------
     Dict[str, Union[int, float]]
-        Dictionary containing required sample_size_per_group and input parameters
+        Required sample size and input parameters. For independent two-sample
+        tests, sample_size_per_group is the size of each equally sized group.
+        For one-sample and paired tests, it is the number of observations or
+        pairs, respectively, and equals total_sample_size.
 
     Examples
     --------
@@ -889,15 +985,13 @@ def sample_size_numeric(
     if not 0 < alpha < 1:
         raise ValueError("Alpha must be between 0 and 1")
 
-    if test_type not in ["two_sample", "one_sample", "paired"]:
-        raise ValueError(f"Invalid test_type: {test_type}")
-
-    if alternative not in ["two-sided", "greater", "less"]:
-        raise ValueError(f"Invalid alternative: {alternative}")
-
-    # Calculate required sample size
-    sample_size = tt_solve_power(
-        effect_size=effect_size, power=power, alpha=alpha, alternative=alternative
+    sample_size = _solve_numeric_t_test_power(
+        effect_size=effect_size,
+        sample_size=None,
+        alpha=alpha,
+        power=power,
+        alternative=alternative,
+        test_type=test_type,
     )
 
     sample_size_per_group = int(np.ceil(sample_size))
@@ -1852,7 +1946,7 @@ def mde_numeric(
     verbose: bool = False,
 ) -> float:
     """
-    Calculate the minimum detectable effect size for numeric data.
+    Calculate the minimum detectable effect size for an independent two-sample t-test.
 
     Parameters
     ----------
@@ -1863,24 +1957,27 @@ def mde_numeric(
     sample_size : int
         Number of observations per group.
     alternative : str, default="two-sided"
-        Alternative hypothesis: "two-sided", "greater", "less".
+        Alternative hypothesis: "two-sided", "greater", "less". The statsmodels
+        spellings "larger" and "smaller" are also accepted.
     std : float, optional
-        Estimated standard deviation of the data. If provided, calculates the minimum detectable difference in original units.
+        Estimated common standard deviation. With verbose=True, prints the
+        minimum detectable difference in original units.
     verbose : bool, default=False
         If True, provides detailed guidance on interpreting the effect size.
 
     Returns
     -------
     float
-        Minimum detectable effect size (Cohen's d).
+        Minimum detectable effect size (Cohen's d). A "less" alternative
+        returns a negative effect size.
 
     Notes
     -----
-    This function assumes equal sample sizes between groups.
+    This function assumes independent groups with equal sample sizes and variances.
     """
-    effect_size = tt_solve_power(
+    effect_size = _solve_numeric_t_test_power(
         effect_size=None,
-        nobs=sample_size,
+        sample_size=sample_size,
         alpha=alpha,
         power=power,
         alternative=alternative,

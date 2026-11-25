@@ -961,7 +961,7 @@ class TestPowerAnalysisNumeric:
             test_type="two_sample",
             alternative="two-sided",
         )
-        assert 0.85 < result["power"] < 0.95  # Power should be around 0.9
+        assert result["power"] == pytest.approx(0.6968934)
         assert result["effect_size"] == 0.5
         assert result["alpha"] == 0.05
         assert result["sample_size_per_group"] == 50
@@ -1033,10 +1033,23 @@ class TestSampleSizeNumeric:
         result = sample_size_numeric(
             effect_size=0.5, power=0.93, alpha=0.05, test_type="two_sample"
         )
-        assert 45 < result["sample_size_per_group"] < 55
-        assert result["total_sample_size"] == result["sample_size_per_group"] * 2
+        assert result["sample_size_per_group"] == 96
+        assert result["total_sample_size"] == 192
         assert result["power"] == 0.93
         assert result["effect_size"] == 0.5
+
+    def test_rounds_up_to_reach_target_power(self):
+        sample_size = sample_size_numeric(effect_size=0.5)["sample_size_per_group"]
+        assert sample_size == 64
+        assert power_analysis_numeric(0.5, sample_size - 1)["power"] < 0.8
+        assert power_analysis_numeric(0.5, sample_size)["power"] >= 0.8
+
+    @pytest.mark.parametrize("test_type", ["one_sample", "paired"])
+    def test_one_sample_and_paired_use_a_single_sample_size(self, test_type):
+        result = sample_size_numeric(effect_size=0.5, test_type=test_type)
+        assert result["sample_size_per_group"] == result["total_sample_size"] == 34
+        power = power_analysis_numeric(0.5, 50, test_type=test_type)["power"]
+        assert power == pytest.approx(0.9338976)
 
     def test_input_validation(self):
         """Test input validation."""
@@ -1045,6 +1058,9 @@ class TestSampleSizeNumeric:
 
         with pytest.raises(ValueError, match="Alpha must be between 0 and 1"):
             sample_size_numeric(effect_size=0.5, alpha=1.5)
+
+        with pytest.raises(ValueError, match="Effect size must match the direction"):
+            sample_size_numeric(effect_size=0.5, alternative="less")
 
 
 class TestSampleSizeProportion:
@@ -1080,15 +1096,30 @@ class TestMDENumeric:
         """Test basic functionality of mde_numeric."""
         result = mde_numeric(power=0.8, alpha=0.05, sample_size=100)
         assert isinstance(result, float)
-        assert result > 0
+        assert result == pytest.approx(0.3981391)
 
-    def test_with_std(self):
+    def test_with_std(self, capsys):
         """Test mde_numeric with standard deviation provided."""
         result = mde_numeric(
             power=0.8, alpha=0.05, sample_size=100, std=10, verbose=True
         )
-        assert isinstance(result, float)
-        assert result > 0
+        assert result == pytest.approx(0.3981391)
+        assert "Minimum Detectable Difference: 3.981 units" in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        ("alternative", "statsmodels_alternative", "sign"),
+        [("greater", "larger", 1), ("less", "smaller", -1)],
+    )
+    def test_one_sided_alternatives(self, alternative, statsmodels_alternative, sign):
+        effect_size = mde_numeric(0.8, 0.05, 100, alternative=alternative)
+        assert effect_size == pytest.approx(sign * 0.3528482)
+        assert mde_numeric(0.8, 0.05, 100, alternative=statsmodels_alternative) == (
+            effect_size
+        )
+        power = power_analysis_numeric(effect_size, 100, alternative=alternative)
+        assert power["power"] == pytest.approx(0.8)
+        sample_size = sample_size_numeric(sign * 0.5, alternative=alternative)
+        assert sample_size["sample_size_per_group"] == 51
 
 
 class TestMDEProportion:

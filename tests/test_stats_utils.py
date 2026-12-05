@@ -1,6 +1,7 @@
 import warnings
 from unittest.mock import MagicMock, patch
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
@@ -18,6 +19,7 @@ from mlarena.utils.stats_utils import (
     power_analysis_proportion,
     sample_size_numeric,
     sample_size_proportion,
+    stratified_sample,
 )
 
 
@@ -274,6 +276,350 @@ class TestAddStratifiedGroups:
 
         # Results should be identical
         pd.testing.assert_frame_equal(result1, result2)
+
+
+class TestStratifiedSample:
+    def test_joint_quotas_and_sampling_by_row_position(self):
+        population = pd.DataFrame(
+            {
+                "region": ["a_b"] * 7 + ["a"] * 4 + ["rare"],
+                "tier": ["c"] * 7 + ["b_c"] * 4 + ["c"],
+                "row_id": range(12),
+            },
+            index=[0] * 12,
+        )
+        with patch("matplotlib.pyplot.show") as show:
+            sample, report = stratified_sample(
+                population, n=5, stratifiers=["region", "tier"]
+            )
+            show.assert_not_called()
+        repeated_sample, _ = stratified_sample(
+            population, n=5, stratifiers=["region", "tier"]
+        )
+        pd.testing.assert_frame_equal(sample, repeated_sample)
+        pd.testing.assert_frame_equal(sample, population.iloc[sample["row_id"]])
+        assert len(sample) == sample["row_id"].nunique() == 5
+        assert sample["row_id"].is_monotonic_increasing
+
+        strata = report["strata"]
+        assert strata["population_n"].tolist() == [7, 4, 1]
+        assert strata["planned_n"].tolist() == [3, 2, 0]
+        assert strata["sample_n"].tolist() == [3, 2, 0]
+        assert strata["covered"].tolist() == [True, True, False]
+        assert strata["delta_pp"].tolist() == pytest.approx(
+            [60 - 700 / 12, 40 - 400 / 12, -100 / 12]
+        )
+        assert report["measures"].empty
+        assert report["figures"] == {}
+        assert report["figure"] is None
+
+    def test_missing_levels_and_measure_differences(self):
+        population = pd.DataFrame(
+            {
+                "region": pd.Categorical(
+                    ["East", "East", "East", None, None], categories=["East", "Unused"]
+                ),
+                "spend": pd.Series([10, 30, 50, 80, pd.NA], dtype="Float64"),
+                "converted": pd.Series(
+                    [True, False, False, pd.NA, True], dtype="boolean"
+                ),
+            }
+        )
+        sample, report = stratified_sample(
+            population, n=2, stratifiers="region", key_measures=["spend", "converted"]
+        )
+        assert report["strata"]["planned_n"].tolist() == [1, 1]
+        margins = report["stratifiers"]
+        assert margins.loc[margins["level"].isna(), "sample_pct"].item() == 50
+        assert margins["population_n"].sum() == 5
+
+        measures = report["measures"]
+        spend = measures[measures["measure"] == "spend"].set_index("statistic")
+        assert spend["population_value"].to_dict() == pytest.approx(
+            {"mean": 42.5, "p25": 25, "median": 40, "p75": 57.5}
+        )
+        assert spend.loc["mean", "sample_value"] == sample["spend"].mean()
+        assert spend.loc["mean", "difference"] == sample["spend"].mean() - 42.5
+        converted = measures[measures["measure"] == "converted"]
+        assert set(converted["statistic"]) == {"pct"}
+        assert set(converted["difference_unit"]) == {"pp"}
+        assert converted.loc[converted["level"].isna(), "population_value"].item() == 20
+        assert converted["sample_value"].sum() == 100
+
+    def test_quota_ties_follow_first_appearance(self):
+        population = pd.DataFrame({"population_n": ["B", "A"]})
+        sample, report = stratified_sample(
+            population, n=np.uint64(1), stratifiers="population_n"
+        )
+        assert sample["population_n"].tolist() == ["B"]
+        assert report["strata"]["stratifier:population_n"].tolist() == ["B", "A"]
+        assert report["strata"]["sample_n"].tolist() == [1, 0]
+
+    def test_visualize_shows_and_returns_figures(self):
+        population = pd.DataFrame(
+            {
+                "region": ["East", "West", "East", None],
+                "spend": [2, 3, 4, 5],
+                "converted": [False, True, False, True],
+            }
+        )
+        subplots = plt.subplots
+
+        def make_subplots(*args, **kwargs):
+            assert not plt.isinteractive()
+            return subplots(*args, **kwargs)
+
+        open_figures = set(plt.get_fignums())
+        with (
+            plt.ion(),
+            patch("matplotlib.pyplot.show") as show,
+            patch("matplotlib.pyplot.subplots", side_effect=make_subplots),
+        ):
+            _, report = stratified_sample(
+                population,
+                n=3,
+                stratifiers="region",
+                key_measures=["spend", "converted"],
+                visualize=True,
+            )
+            assert plt.isinteractive()
+        figures = report["figures"]
+        try:
+            assert set(figures) == {
+                "stratifier:region",
+                "measure:spend",
+                "measure:converted",
+            }
+            show.assert_called_once_with()
+            combined = report["figure"]
+            assert set(plt.get_fignums()) - open_figures == {combined.number}
+            assert (
+                combined.texts[0].get_text()
+                == "Stratified sample · 3 of 4 rows (75.0%)\nStratified by region · Resamples: 10,000"
+            )
+            assert [ax.get_title() for ax in combined.axes] == [
+                fig.axes[0].get_title() for fig in figures.values()
+            ]
+            assert figures["stratifier:region"].axes[0].get_title() == (
+                "region · Largest share gap ≤ 16.67 pp"
+                "\nWithin resampled 95th percentile of max share gaps (16.67 pp)"
+            )
+            assert figures["measure:spend"].axes[0].get_title() == (
+                "spend · Mean\nPopulation 3.5 vs sample 3.333"
+                "\nWithin central 95% of resampled means [3.333, 4]"
+            )
+            check = report["checks"].loc["measure:spend"]
+            assert check["statistic"] == "mean"
+            assert check["observed_value"] == pytest.approx(10 / 3)
+            for ax in (combined.axes[1], figures["measure:spend"].axes[0]):
+                diamonds = [line for line in ax.lines if line.get_marker() == "D"]
+                np.testing.assert_array_equal(
+                    [m.get_xdata()[0] for m in diamonds], ax.get_xticks()
+                )
+                np.testing.assert_allclose(
+                    [m.get_ydata()[0] for m in diamonds], [3.5, 10 / 3]
+                )
+                np.testing.assert_allclose(
+                    [m.get_markeredgecolor() for m in diamonds],
+                    [box.get_edgecolor() for box in ax.patches],
+                )
+                assert [label.get_text() for label in ax.get_legend().get_texts()] == [
+                    "Mean"
+                ]
+            assert figures["measure:converted"].axes[0].get_title() == (
+                "converted · Largest share gap ≤ 16.67 pp"
+                "\nWithin resampled 95th percentile of max share gaps (16.67 pp)"
+            )
+            for ax in (combined.axes[0], figures["stratifier:region"].axes[0]):
+                legend = [text.get_text() for text in ax.get_legend().get_texts()]
+                assert "<missing>" in legend
+                assert legend == [bars.get_label() for bars in reversed(ax.containers)]
+        finally:
+            plt.close(report["figure"])
+            for fig in figures.values():
+                plt.close(fig)
+
+    def test_titles_for_matching_shares_absent_true_and_missing_sample_values(self):
+        population = pd.DataFrame(
+            {
+                "tier": [1, 1],
+                "region": ["East", "East"],
+                "converted": pd.Series([False, pd.NA], dtype="boolean"),
+                "spend": [np.nan, 7.5],
+            }
+        )
+        _, report = stratified_sample(
+            population,
+            n=1,
+            stratifiers=["tier", "region"],
+            key_measures=["converted", "spend"],
+            visualize=True,
+        )
+        figures = report["figures"]
+        try:
+            assert set(figures) == {
+                "stratifier:tier",
+                "stratifier:region",
+                "measure:converted",
+                "measure:spend",
+            }
+            assert figures["stratifier:tier"].axes[0].get_title() == (
+                "tier · All sample shares match the population"
+                "\nWithin resampled 95th percentile of max share gaps (0 pp)"
+            )
+            assert figures["measure:converted"].axes[0].get_title() == (
+                "converted · Largest share gap ≤ 50 pp"
+                "\nWithin resampled 95th percentile of max share gaps (50 pp)"
+            )
+            assert figures["measure:spend"].axes[0].get_title() == (
+                "spend · Mean\nPopulation 7.5 vs sample unavailable (all sample values missing)"
+                "\nCentral 95% of resampled means [7.5, 7.5]"
+            )
+            assert not figures["measure:spend"].axes[0].texts
+            (marker,) = [
+                line
+                for line in figures["measure:spend"].axes[0].lines
+                if line.get_label() == "Mean"
+            ]
+            np.testing.assert_array_equal(marker.get_ydata(), [7.5])
+        finally:
+            plt.close(report["figure"])
+            for fig in figures.values():
+                plt.close(fig)
+
+    @pytest.mark.parametrize(
+        ("values", "expected_status", "bounds"),
+        [
+            ([-1, 1], "Within range", (-1, 1)),
+            ([1, -1], "Within range", (-1, 1)),
+            ([0, -1, 1], "Within range", (-1, 1)),
+            ([0] * 8 + [1] + [0] * 91, "Outside range", (0, 0)),
+            ([1e20] + [0] * 7 + [1] + [0] * 91, "Outside range", (0, 0)),
+        ],
+    )
+    def test_mean_range_status(self, values, expected_status, bounds):
+        _, report = stratified_sample(
+            pd.DataFrame({"group": "A", "value": values}),
+            n=1,
+            stratifiers="group",
+            key_measures="value",
+            visualize=True,
+        )
+        try:
+            mean = report["checks"].loc["measure:value"]
+            assert tuple(mean[["reference_low", "reference_high"]]) == bounds
+            assert mean["status"] == expected_status
+            for ax in (
+                report["figure"].axes[1],
+                report["figures"]["measure:value"].axes[0],
+            ):
+                assert [dot.get_text() for dot in ax.texts] == ["●"]
+                assert f"\n{expected_status.split()[0]} central 95%" in ax.get_title()
+                assert ax.title.get_color() != ax.texts[0].get_color()
+                assert ax.texts[0].get_color() == (
+                    "#16723a" if expected_status == "Within range" else "#af2525"
+                )
+        finally:
+            plt.close(report["figure"])
+
+    def test_mean_range_uses_fixed_joint_quotas(self):
+        df = pd.DataFrame(
+            {
+                "a": [0, 0, 1, 1] * 2,
+                "b": [0, 1, 0, 1] * 2,
+                "value": [0, 100, 100, 0] * 2,
+            }
+        )
+        _, report = stratified_sample(
+            df, n=4, stratifiers=["a", "b"], key_measures="value", visualize=True
+        )
+        try:
+            mean = report["checks"].loc["measure:value"]
+            assert (
+                mean["observed_value"]
+                == mean["reference_low"]
+                == mean["reference_high"]
+                == 50
+            )
+            assert mean["status"] == "Within range"
+        finally:
+            plt.close(report["figure"])
+
+    def test_categorical_checks_use_one_inclusive_upper_limit(self):
+        df = pd.DataFrame({"region": ["A"] * 51 + ["B"] * 49})
+        _, report = stratified_sample(
+            df, n=10, stratifiers="region", key_measures="region", visualize=True
+        )
+        try:
+            checks = report["checks"]
+            assert checks.loc["stratifier:region"].equals(checks.loc["measure:region"])
+            assert (
+                checks["observed_value"].tolist()
+                == checks["reference_high"].tolist()
+                == [1, 1]
+            )
+            assert checks["status"].eq("Within range").all()
+            assert all(
+                ax.texts[0].get_color() == "#16723a" for ax in report["figure"].axes
+            )
+        finally:
+            plt.close(report["figure"])
+
+    def test_unusually_large_categorical_gap_is_red(self):
+        df = pd.DataFrame({"group": "A", "event": [False] * 100})
+        df.loc[8, "event"] = True
+        _, report = stratified_sample(
+            df, n=1, stratifiers="group", key_measures="event", visualize=True
+        )
+        try:
+            event = report["checks"].loc["measure:event"]
+            assert event["observed_value"] == 99
+            assert event["reference_high"] == 1
+            assert event["status"] == "Outside range"
+            ax = report["figure"].axes[1]
+            assert ax.texts[0].get_color() == "#af2525"
+            assert ax.title.get_color() != ax.texts[0].get_color()
+            assert "Above resampled 95th percentile of max share gaps" in ax.get_title()
+            assert ax.texts[0].get_text() == "●"
+        finally:
+            plt.close(report["figure"])
+
+    def test_custom_reference_draw_count_preserves_seeded_sample(self):
+        df = pd.DataFrame({"group": ["A", "B"] * 10, "value": range(20)})
+        args = dict(n=4, stratifiers="group", key_measures="value", random_seed=7)
+        selected, _ = stratified_sample(df, **args)
+        sample, report = stratified_sample(
+            df, **args, visualize=True, n_resamples=np.int64(1)
+        )
+        try:
+            pd.testing.assert_frame_equal(selected, sample)
+            mean = report["checks"].loc["measure:value"]
+            assert mean.reference_low == mean.reference_high
+            assert "Resamples: 1" in report["figure"].texts[0].get_text()
+        finally:
+            plt.close(report["figure"])
+
+    @pytest.mark.parametrize("n_resamples", [0, -1, 2.5, True])
+    def test_invalid_reference_draw_count(self, n_resamples):
+        with pytest.raises(ValueError, match="n_resamples must be a positive integer"):
+            stratified_sample(
+                pd.DataFrame({"g": [1]}), n=1, stratifiers="g", n_resamples=n_resamples
+            )
+
+    @pytest.mark.parametrize("n", [0, 3, 1.5, True])
+    def test_invalid_sample_size(self, n):
+        population = pd.DataFrame({"region": ["East", "West"]})
+        with pytest.raises(ValueError, match="n must be an integer"):
+            stratified_sample(population, n=n, stratifiers="region")
+
+    def test_missing_stratifiers_or_measures(self):
+        population = pd.DataFrame({"region": ["East", "West"]})
+        with pytest.raises(ValueError, match="stratifiers must contain"):
+            stratified_sample(population, n=1, stratifiers=[])
+        with pytest.raises(ValueError, match="spend.*not found"):
+            stratified_sample(
+                population, n=1, stratifiers="region", key_measures="spend"
+            )
 
 
 class TestOptimizeStratificationStrategy:
@@ -1120,6 +1466,15 @@ class TestMDENumeric:
         assert power["power"] == pytest.approx(0.8)
         sample_size = sample_size_numeric(sign * 0.5, alternative=alternative)
         assert sample_size["sample_size_per_group"] == 51
+
+    @pytest.mark.parametrize("sample_size", [1_000, 10_000])
+    def test_lower_tail_mde_symmetry_and_power(self, sample_size):
+        lower = mde_numeric(0.8, 0.05, sample_size, alternative="less")
+        upper = mde_numeric(0.8, 0.05, sample_size, alternative="greater")
+        assert lower < 0
+        assert lower == pytest.approx(-upper)
+        power = power_analysis_numeric(lower, sample_size, alternative="less")
+        assert power["power"] == pytest.approx(0.8, abs=2e-5)
 
 
 class TestMDEProportion:

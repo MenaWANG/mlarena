@@ -1,11 +1,13 @@
 import inspect
+import textwrap
 import warnings
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
+from matplotlib.transforms import Bbox
 from sklearn.metrics import mean_squared_error
 from sklearn.model_selection import train_test_split
 from statsmodels.stats.power import (
@@ -16,10 +18,12 @@ from statsmodels.stats.power import (
 from statsmodels.stats.proportion import proportion_effectsize
 
 import mlarena.utils.plot_utils as put
+from mlarena.utils.data_utils import value_counts_with_pct
 
 __all__ = [
     "compare_groups",
     "add_stratified_groups",
+    "stratified_sample",
     "optimize_stratification_strategy",
     "calculate_threshold_stats",
     "calculate_group_thresholds",
@@ -251,6 +255,609 @@ def add_stratified_groups(
         df = df.drop(columns=[combined_col_name])
 
     return df
+
+
+def _stratified_sample_level_counts(
+    values: pd.Series, sample_positions: np.ndarray
+) -> pd.DataFrame:
+    # Factorization uses one code (-1) for missing values and keeps the
+    # original category labels available for the report.
+    codes, levels = pd.factorize(values)
+    coded = pd.DataFrame({"level": codes})
+    counts = value_counts_with_pct(coded, "level")
+    sampled = value_counts_with_pct(coded.iloc[sample_positions], "level")
+    population_n = counts["count"]
+    sample_n = (
+        counts["level"].map(sampled.set_index("level")["count"]).fillna(0).astype(int)
+    )
+    population_pct = 100 * population_n / len(values)
+    sample_pct = 100 * sample_n / len(sample_positions)
+    return pd.DataFrame(
+        {
+            "level": pd.Series(
+                [levels[code] if code >= 0 else pd.NA for code in counts["level"]],
+                dtype=object,
+            ),
+            "population_n": population_n,
+            "sample_n": sample_n,
+            "population_pct": population_pct,
+            "sample_pct": sample_pct,
+            "delta_pp": sample_pct - population_pct,
+        }
+    )
+
+
+def _stratified_plot_data(
+    plot_values: pd.Series, sample_positions: np.ndarray
+) -> pd.DataFrame:
+    return pd.concat(
+        [
+            plot_values.to_frame("value").assign(source="Population"),
+            plot_values.iloc[sample_positions]
+            .to_frame("value")
+            .assign(source="Sample"),
+        ],
+        ignore_index=True,
+    )
+
+
+def _plot_stratified_shares(
+    values: pd.Series,
+    sample_positions: np.ndarray,
+    counts: pd.DataFrame,
+    panel: plt.Axes,
+    reference_high: float,
+) -> Tuple[plt.Figure, dict]:
+    codes, levels = pd.factorize(values)
+    labels = {level: str(level) for level in levels}
+    # Quote string labels when they would collide with another level or be
+    # hidden by Matplotlib's underscore convention.
+    ambiguous = len(set(labels.values()) | {"<missing>"}) != len(labels) + 1
+    for level in levels:
+        if isinstance(level, str) and (ambiguous or level.startswith("_") or not level):
+            labels[level] = repr(level)
+    labels[pd.NA] = "<missing>"
+    population_size, sample_size = len(values), len(sample_positions)
+
+    gap = max(
+        abs(row.sample_n * population_size - row.population_n * sample_size)
+        for row in counts.itertuples(index=False)
+    )
+    denominator = population_size * sample_size
+    observed = 100 * gap / denominator
+    check = dict(
+        statistic="largest_share_gap",
+        observed_value=observed,
+        unit="pp",
+        reference_low=None,
+        reference_high=reference_high,
+        status="Within range" if observed <= reference_high else "Outside range",
+    )
+    title = f"{values.name} · All sample shares match the population"
+    if gap:
+        # Round the upper bound outward to 0.01 pp using the original counts.
+        hundredths = (10_000 * gap + denominator - 1) // denominator
+        title = f"{values.name} · Largest share gap ≤ {hundredths / 100:g} pp"
+    comparison = "Within" if check["status"] == "Within range" else "Above"
+    title += f"\n{comparison} resampled 95th percentile of max share gaps ({reference_high:.4g} pp)"
+    code_labels = {code: labels[level] for code, level in enumerate(levels)}
+    if (codes == -1).any():
+        code_labels[-1] = labels[pd.NA]
+    data = _stratified_plot_data(pd.Series(codes), sample_positions)
+    fig = plt.Figure(figsize=(10, 6), constrained_layout=True)
+    for ax in (fig.subplots(), panel):
+        put.plot_stacked_bar(
+            data,
+            "source",
+            "value",
+            title="",
+            label_dict=code_labels,
+            xticklabel_rotation=0,
+            ax=ax,
+        )
+        ax.set_xlabel("")
+        ax.legend(reverse=True)
+        _set_comparison_title(ax, title, check["status"])
+    return fig, check
+
+
+def _stratified_reference_ranges(
+    population: pd.DataFrame,
+    numeric_cols: pd.Index,
+    categorical_cols: list,
+    groups: list,
+    quotas: np.ndarray,
+    n_resamples: int,
+) -> Tuple[pd.DataFrame, Dict[str, float], int]:
+    """Use the same without-replacement draws for all marginal comparisons."""
+    matrix = population[numeric_cols].to_numpy(dtype=float, na_value=np.nan)
+    category_codes = {
+        col: pd.factorize(population[col])[0] + 1 for col in categorical_cols
+    }
+    population_size, sample_size = len(population), int(quotas.sum())
+    expected = {
+        col: np.bincount(codes).astype(np.int64) * sample_size
+        for col, codes in category_codes.items()
+    }
+    rng = np.random.default_rng(2026)
+    fixed = [rows for rows, count in zip(groups, quotas) if count == len(rows)]
+    random_groups = [
+        (rows, count) for rows, count in zip(groups, quotas) if 0 < count < len(rows)
+    ]
+    fixed_rows = np.concatenate(fixed) if fixed else np.empty(0, dtype=int)
+    # A design with no random places has one possible sample.
+    repeats = n_resamples if random_groups else 1
+    means = np.empty((repeats, matrix.shape[1]))
+    max_gaps = {col: np.empty(repeats) for col in categorical_cols}
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore", message="Mean of empty slice", category=RuntimeWarning
+        )
+        for i in range(repeats):
+            draws = [
+                rng.choice(rows, size=count, replace=False)
+                for rows, count in random_groups
+            ]
+            positions = np.concatenate([fixed_rows, *draws])
+            if matrix.shape[1]:
+                # Match the row order and per-column reduction of the observed means.
+                drawn_values = np.ascontiguousarray(matrix[np.sort(positions)].T)
+                means[i] = np.nanmean(drawn_values, axis=1)
+            for col, codes in category_codes.items():
+                counts = np.bincount(
+                    codes[positions], minlength=len(expected[col])
+                ).astype(np.int64)
+                gap = np.abs(counts * population_size - expected[col]).max()
+                max_gaps[col][i] = 100 * int(gap) / (population_size * sample_size)
+    bounds = []
+    for column in means.T:
+        valid = column[np.isfinite(column)]
+        bounds.append(
+            np.quantile(valid, [0.025, 0.975], method="inverted_cdf")
+            if valid.size
+            else (np.nan, np.nan)
+        )
+    return (
+        pd.DataFrame(
+            bounds, index=numeric_cols, columns=["resample_low", "resample_high"]
+        ),
+        {
+            col: float(np.quantile(gaps, 0.95, method="inverted_cdf"))
+            for col, gaps in max_gaps.items()
+        },
+        repeats,
+    )
+
+
+def _mean_range_status(sample_mean: float, low: float, high: float) -> Optional[str]:
+    if not np.isfinite([sample_mean, low, high]).all():
+        return None
+    return "Within range" if low <= sample_mean <= high else "Outside range"
+
+
+def _set_comparison_title(ax: plt.Axes, text: str, status: Optional[str]) -> None:
+    """Keep title text neutral and mark its final line with a colored dot."""
+    title = ax.set_title(text, loc="center")
+    if status is None:
+        return
+    line = text.splitlines()[-1]
+
+    def line_bounds(renderer):
+        bounds = title.get_window_extent(renderer)
+        width, _, _ = renderer.get_text_width_height_descent(
+            line, title.get_fontproperties(), ismath=False
+        )
+        return Bbox.from_bounds(
+            bounds.x0 + (bounds.width - width) / 2, bounds.y0, width, bounds.height
+        )
+
+    ax.annotate(
+        "●",
+        xy=(0, 0),
+        xycoords=line_bounds,
+        xytext=(-3, 0),
+        textcoords="offset points",
+        ha="right",
+        va="bottom",
+        fontsize=title.get_fontsize(),
+        annotation_clip=False,
+        color="#16723a" if status == "Within range" else "#af2525",
+    )
+
+
+def _plot_stratified_mean(
+    values: pd.Series,
+    sample_positions: np.ndarray,
+    mean: pd.Series,
+    panel: plt.Axes,
+    mean_bounds: pd.Series,
+    status: Optional[str],
+) -> plt.Figure:
+    data = _stratified_plot_data(values, sample_positions).dropna(subset=["value"])
+    title = f"{values.name} · Mean\nPopulation {mean['population_value']:,.4g}"
+    if pd.isna(mean["sample_value"]):
+        title += " vs sample unavailable (all sample values missing)"
+    else:
+        title += f" vs sample {mean['sample_value']:,.4g}"
+    low, high = mean_bounds
+    if np.isfinite([low, high]).all():
+        interval = f"central 95% of resampled means [{low:,.4g}, {high:,.4g}]"
+        if status is None:
+            title += f"\n{interval.capitalize()}"
+        else:
+            comparison = "Within" if status == "Within range" else "Outside"
+            title += f"\n{comparison} {interval}"
+    else:
+        title += "\nResampling range unavailable"
+    fig = plt.Figure(figsize=(10, 6), constrained_layout=True)
+    for ax in (fig.subplots(), panel):
+        put.plot_box_scatter(
+            data,
+            "source",
+            "value",
+            title="",
+            ylabel=values.name,
+            point_size=12,
+            point_alpha=0.35,
+            xticklabel_rotation=0,
+            ax=ax,
+            show_mean=True,
+        )
+        ax.set_xlabel("")
+        _set_comparison_title(ax, title, status)
+    return fig
+
+
+def stratified_sample(
+    population: pd.DataFrame,
+    *,
+    n: int,
+    stratifiers: Union[str, Sequence[str]],
+    key_measures: Optional[Union[str, Sequence[str]]] = None,
+    random_seed: Optional[int] = 42,
+    visualize: bool = False,
+    n_resamples: int = 10_000,
+) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    """
+    Draw a proportional stratified random sample and compare it to the population.
+
+    Allocate integer quotas by flooring each stratum's proportional share of
+    ``n``, then assign the remaining places to the largest remainders. Ties
+    follow the order in which strata first appear in the population. Draw
+    rows randomly within each stratum without replacement. Missing values
+    form their own levels in the stratification.
+
+    Parameters
+    ----------
+    population : pd.DataFrame
+        Full population to sample from and use as the reference.
+    n : int
+        Number of rows to draw, between one and the population size.
+    stratifiers : str or sequence of str
+        Columns that jointly define the strata.
+    key_measures : str or sequence of str, optional
+        Columns to compare descriptively. Real numeric columns are summarized
+        by mean, median, and the 25th and 75th percentiles of non-missing
+        values. Other columns, including booleans, are summarized by level
+        shares, including missing values.
+    random_seed : int or None, default=42
+        Seed for selecting the returned rows. Use None to draw without a fixed
+        seed. Reference simulations use a separate fixed seed.
+    visualize : bool, default=False
+        Display a summary figure with one panel per individual stratifier and key
+        measure. Diamonds mark the arithmetic mean for each group. Numeric
+        panels compare the observed sample mean with the central 95% of
+        means from simulated draws using the
+        same quotas and sampling without replacement. A fixed, separate seed
+        makes the reference reproducible. Both endpoints count as within range.
+        Categorical panels show the largest absolute share gap across levels
+        in percentage points, rounded upward
+        to the nearest 0.01 pp. For both stratifiers and categorical measures,
+        an observed maximum at or below the resampled 95th percentile is
+        within range. Status uses unrounded values. Joint strata are available
+        in the strata table. Numeric figures require a non-missing population value.
+    n_resamples : int, default=10_000
+        Number of reference draws shared by all checks when visualizing.
+        Each draw contains ``n`` rows. If the quotas allow only one possible
+        sample, the report evaluates it once.
+
+    Returns
+    -------
+    sample : pd.DataFrame
+        Sampled rows in their original order, with their original index.
+    report : dict
+        ``strata`` contains all joint strata and has the stratifier columns
+        plus ``population_n``, ``planned_n``, ``sample_n``,
+        ``population_pct``, ``sample_pct``, ``delta_pp``, and ``covered``.
+        Coverage is true when a stratum contributes at least one row. If
+        a stratifier shares a name with a report field, the stratifier
+        columns in this table receive the prefix ``"stratifier:"``.
+
+        ``stratifiers`` contains one row per individual level, with
+        ``stratifier``, ``level``, ``population_n``, ``sample_n``,
+        ``population_pct``, ``sample_pct``, and ``delta_pp``.
+
+        ``measures`` contains ``measure``, ``statistic``, ``level``,
+        ``population_value``, ``sample_value``, ``difference``, and
+        ``difference_unit`` (``"original"`` or ``"pp"``). It is empty
+        when no key measures are requested. All differences are sample
+        minus population, and percentages are on a 0 to 100 scale.
+
+        ``checks`` lists the statistic, observed_value, unit, reference limits
+        and status for each dimension when visualization is enabled. For numeric
+        measures, observed_value is the sample mean and the limits are the
+        empirical 2.5th and 97.5th percentiles of finite resampled means.
+        For categorical checks, observed_value is the largest absolute share
+        gap in percentage points and the upper limit is its 95th percentile
+        across reference draws.
+
+        ``figure`` is the combined figure, or None when visualization is off.
+        ``figures`` maps names such as ``"stratifier:region"`` and
+        ``"measure:spend"`` to figures. When ``visualize=False``, it is empty.
+
+    Raises
+    ------
+    ValueError
+        If the requested sample size is out of range, n_resamples is not a
+        positive integer, or the column names
+        are missing, repeated, or ambiguous.
+
+    Examples
+    --------
+    >>> df = pd.DataFrame({"region": ["A", "A", "B", "B"], "spend": [3, 5, 4, 6]})
+    >>> sample, report = stratified_sample(
+    ...     df, n=2, stratifiers="region", key_measures="spend"
+    ... )
+    >>> report["strata"]["sample_n"].tolist()
+    [1, 1]
+    """
+    if (
+        isinstance(n, bool)
+        or not isinstance(n, (int, np.integer))
+        or not 1 <= n <= len(population)
+    ):
+        raise ValueError("n must be an integer between 1 and the population size")
+    n = int(n)
+    if (
+        isinstance(n_resamples, bool)
+        or not isinstance(n_resamples, (int, np.integer))
+        or n_resamples < 1
+    ):
+        raise ValueError("n_resamples must be a positive integer")
+
+    stratifier_cols = (
+        [stratifiers] if isinstance(stratifiers, str) else list(stratifiers)
+    )
+    measure_cols = [key_measures] if isinstance(key_measures, str) else key_measures
+    measure_cols = [] if measure_cols is None else list(measure_cols)
+    if not stratifier_cols or len(set(stratifier_cols)) != len(stratifier_cols):
+        raise ValueError("stratifiers must contain one or more distinct columns")
+    if len(set(measure_cols)) != len(measure_cols):
+        raise ValueError("key_measures must contain distinct columns")
+    requested_cols = list(dict.fromkeys(stratifier_cols + measure_cols))
+    missing_cols = [col for col in requested_cols if col not in population.columns]
+    if missing_cols:
+        raise ValueError(f"Column(s) {missing_cols} not found in population")
+    duplicate_cols = population.columns[population.columns.duplicated()]
+    if not duplicate_cols.intersection(requested_cols).empty:
+        raise ValueError(
+            "Stratifiers and key measures must have unique population columns"
+        )
+
+    # Group by integer codes so missing levels and joint labels are preserved
+    # independently of the DataFrame index or string representations.
+    codes = pd.DataFrame(
+        {col: pd.factorize(population[col])[0] for col in stratifier_cols}
+    )
+    groups = sorted(
+        codes.groupby(stratifier_cols, sort=False).indices.values(),
+        key=lambda positions: positions[0],
+    )
+    population_counts = np.array([len(positions) for positions in groups])
+    whole, remainders = zip(
+        *(divmod(n * int(count), len(population)) for count in population_counts)
+    )
+    planned_n = np.array(whole)
+    priority = np.argsort(-np.array(remainders), kind="stable")
+    planned_n[priority[: n - planned_n.sum()]] += 1
+
+    rng = np.random.default_rng(random_seed)
+    draws = [
+        rng.choice(positions, size=count, replace=False)
+        for positions, count in zip(groups, planned_n)
+    ]
+    sample_positions = np.sort(np.concatenate(draws))
+    sample = population.iloc[sample_positions].copy()
+    sample_counts = np.array([len(draw) for draw in draws])
+
+    population_pct = 100 * population_counts / len(population)
+    sample_pct = 100 * sample_counts / n
+    stratum_counts = pd.DataFrame(
+        {
+            "population_n": population_counts,
+            "planned_n": planned_n,
+            "sample_n": sample_counts,
+            "population_pct": population_pct,
+            "sample_pct": sample_pct,
+            "delta_pp": sample_pct - population_pct,
+            "covered": sample_counts > 0,
+        }
+    )
+    strata = population.iloc[[positions[0] for positions in groups]][
+        stratifier_cols
+    ].reset_index(drop=True)
+    if not strata.columns.intersection(stratum_counts.columns).empty:
+        strata = strata.add_prefix("stratifier:")
+    strata = pd.concat([strata, stratum_counts], axis=1)
+
+    numeric_cols = (
+        population[measure_cols]
+        .select_dtypes(
+            include=[np.number], exclude=[np.complexfloating, np.timedelta64]
+        )
+        .columns
+    )
+    figure = None
+    figures = {}
+    checks = {}
+    if visualize:
+        categorical_cols = list(
+            dict.fromkeys(
+                stratifier_cols
+                + [col for col in measure_cols if col not in numeric_cols]
+            )
+        )
+        mean_bounds, share_limits, reference_draws = _stratified_reference_ranges(
+            population,
+            numeric_cols,
+            categorical_cols,
+            groups,
+            planned_n,
+            int(n_resamples),
+        )
+        panel_names = [f"stratifier:{col}" for col in stratifier_cols] + [
+            f"measure:{col}"
+            for col in measure_cols
+            if col not in numeric_cols or population[col].notna().any()
+        ]
+        cols = min(2, len(panel_names))
+        rows = (len(panel_names) + cols - 1) // cols
+        with plt.ioff():
+            figure, axes = plt.subplots(
+                rows,
+                cols,
+                squeeze=False,
+                figsize=(7 * cols, 4.4 * rows + 1),
+                constrained_layout=True,
+            )
+        panels = dict(zip(panel_names, axes.flat))
+        for unused in list(axes.flat)[len(panel_names) :]:
+            figure.delaxes(unused)
+        heading = f"Stratified sample · {n:,} of {len(population):,} rows ({n / len(population):.1%})"
+        stratified_by = textwrap.fill(
+            f"Stratified by {', '.join(stratifier_cols)} · Resamples: {reference_draws:,}",
+            width=46 * cols,
+        )
+        figure.suptitle(f"{heading}\n{stratified_by}", fontsize=14, fontweight="bold")
+    marginal_tables = []
+    for col in stratifier_cols:
+        levels = _stratified_sample_level_counts(population[col], sample_positions)
+        if visualize:
+            key = f"stratifier:{col}"
+            figures[key], checks[key] = _plot_stratified_shares(
+                population[col],
+                sample_positions,
+                levels,
+                panels[key],
+                share_limits[col],
+            )
+        levels.insert(0, "stratifier", col)
+        marginal_tables.append(levels)
+
+    measure_columns = [
+        "measure",
+        "statistic",
+        "level",
+        "population_value",
+        "sample_value",
+        "difference",
+        "difference_unit",
+    ]
+    measure_tables = []
+    for col in measure_cols:
+        values = population[col]
+        if col in numeric_cols:
+            values = pd.Series(values.to_numpy(dtype=float, na_value=np.nan), name=col)
+            statistics = ["mean", "25%", "50%", "75%"]
+            summary = pd.DataFrame(
+                {
+                    "statistic": ["mean", "p25", "median", "p75"],
+                    "level": None,
+                    "population_value": values.describe()
+                    .loc[statistics]
+                    .to_numpy(dtype=float, na_value=np.nan),
+                    "sample_value": values.iloc[sample_positions]
+                    .describe()
+                    .loc[statistics]
+                    .to_numpy(dtype=float, na_value=np.nan),
+                    "difference_unit": "original",
+                }
+            )
+            summary["difference"] = (
+                summary["sample_value"] - summary["population_value"]
+            )
+            if visualize:
+                idx = summary.index[summary["statistic"] == "mean"].item()
+                low, high = mean_bounds.loc[col]
+                key = f"measure:{col}"
+                sample_mean = summary.at[idx, "sample_value"]
+                checks[key] = dict(
+                    statistic="mean",
+                    observed_value=sample_mean,
+                    unit="original",
+                    reference_low=low,
+                    reference_high=high,
+                    status=_mean_range_status(sample_mean, low, high),
+                )
+                if key in panels:
+                    figures[key] = _plot_stratified_mean(
+                        values,
+                        sample_positions,
+                        summary.loc[idx],
+                        panels[key],
+                        mean_bounds.loc[col],
+                        checks[key]["status"],
+                    )
+        else:
+            levels = _stratified_sample_level_counts(values, sample_positions)
+            if visualize:
+                key = f"measure:{col}"
+                figures[key], checks[key] = _plot_stratified_shares(
+                    values,
+                    sample_positions,
+                    levels,
+                    panels[key],
+                    share_limits[col],
+                )
+            summary = levels.rename(
+                columns={
+                    "population_pct": "population_value",
+                    "sample_pct": "sample_value",
+                    "delta_pp": "difference",
+                }
+            )
+            summary["statistic"] = "pct"
+            summary["difference_unit"] = "pp"
+        summary["measure"] = col
+        measure_tables.append(summary[measure_columns])
+    measures = (
+        pd.concat(measure_tables, ignore_index=True)
+        if measure_tables
+        else pd.DataFrame(columns=measure_columns)
+    )
+
+    if visualize:
+        plt.show()
+
+    return sample, {
+        "strata": strata,
+        "stratifiers": pd.concat(marginal_tables, ignore_index=True),
+        "measures": measures,
+        "checks": pd.DataFrame.from_dict(
+            checks,
+            orient="index",
+            columns=[
+                "statistic",
+                "observed_value",
+                "unit",
+                "reference_low",
+                "reference_high",
+                "status",
+            ],
+        ).rename_axis("dimension"),
+        "figure": figure,
+        "figures": figures,
+    }
 
 
 def optimize_stratification_strategy(
@@ -1975,13 +2582,18 @@ def mde_numeric(
     -----
     This function assumes independent groups with equal sample sizes and variances.
     """
+    # By t-test symmetry, solving the upper tail and reflecting the result
+    # avoids unstable lower-tail evaluations during the effect-size search.
+    lower_tail = alternative in ("less", "smaller")
     effect_size = _solve_numeric_t_test_power(
         effect_size=None,
         sample_size=sample_size,
         alpha=alpha,
         power=power,
-        alternative=alternative,
+        alternative="larger" if lower_tail else alternative,
     )
+    if lower_tail:
+        effect_size = -effect_size
     if verbose:
         print("\n=== Minimum Detectable Effect Size (Numeric Target) ===")
         print(f"Effect Size (Cohen's d): {effect_size:.3f}")

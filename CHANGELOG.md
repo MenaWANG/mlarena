@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - Unreleased
+
+### Added
+
+- Added `stratified_sample()` to draw `n` rows without replacement from a known population using proportional quotas across one or more stratifiers. Use `random_seed` to reproduce the selected rows and `report["strata"]` to inspect planned and actual counts.
+- With `visualize=True`, the sampling report combines all panels in one figure. The heading shows the resample count (`n_resamples` defaults to 10,000). Each panel title uses a green or red dot for its status. The observed statistics, thresholds, and statuses are available in `report["checks"]`. See the [stratified sampling example](examples/3.utils_stats.ipynb).
+  - Numeric panels mark the population and sample means with white diamonds outlined in the color of each box. The title shows both means and the central 95% range of resampled means in the measure’s original units. The dot is green when the sample mean falls inside the range or on either endpoint, and red outside. In `report["checks"]`, `observed_value` gives the sample mean and the reference limits match the interval in the panel.
+  - Categorical panels use two title lines for the largest absolute share gap across categories (in percentage points) and its resampling check. The dot is green at or below the 95th percentile of the resampled maxima and red above it. For stratifiers and categorical key measures, `observed_value` gives this largest absolute share gap.
+- `plot_box_scatter()` and `plot_stacked_bar()` accept an `ax` argument for drawing into an existing Matplotlib subplot.
+- `plot_box_scatter()` now accepts `show_mean=True` to mark each group’s arithmetic mean with a diamond. The option defaults to `False` and is enabled in numeric panels of the stratified sampling report.
+
+### Fixed
+
+- Stabilized `mde_numeric()` for lower-tailed tests at large sample sizes so it returns a negative detectable effect consistent with the requested power.
+
 ## [0.6.0] - 2026-10-08
 
 ### Added

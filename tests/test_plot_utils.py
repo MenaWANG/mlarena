@@ -105,6 +105,8 @@ def test_plot_box_scatter_without_point_hue(sample_data):
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # Convert warnings to errors
         fig, ax = plot_box_scatter(data=sample_data, x="category", y="values")
+    assert all(line.get_marker() != "D" for line in ax.lines)
+    assert ax.get_legend() is None
 
     # Then: Should create plot without any warnings
     scatter_points = [
@@ -118,6 +120,52 @@ def test_plot_box_scatter_without_point_hue(sample_data):
     assert len(unique_colors) == 1
 
     plt.close(fig)
+
+
+@pytest.mark.parametrize("point_hue", [None, "segment"])
+def test_plot_box_scatter_show_mean(point_hue):
+    data = pd.DataFrame(
+        {
+            "group": ["B", "A", "A", "A", "A", "B"],
+            "value": [4, 1, 1, 10, np.nan, 8],
+            "segment": ["X", "X", "Y", "X", "Y", "Y"],
+        }
+    )
+    fig, ax = plot_box_scatter(
+        data, "group", "value", point_hue=point_hue, show_mean=True
+    )
+    try:
+        markers = [line for line in ax.lines if line.get_marker() == "D"]
+        assert len(markers) == 2
+        for marker, box, expected_mean in zip(markers, ax.patches, [4, 6]):
+            np.testing.assert_allclose(marker.get_ydata(), [expected_mean])
+            np.testing.assert_allclose(
+                marker.get_markeredgecolor(), box.get_edgecolor()
+            )
+        labels = [text.get_text() for text in ax.get_legend().get_texts()]
+        assert sorted(labels) == (["Mean", "X", "Y"] if point_hue else ["Mean"])
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("segments", "mean_label"),
+    [
+        (["Mean"], "Group mean"),
+        (["Mean", "Group mean"], "Group mean (2)"),
+        (["Mean", "Group mean", "Group mean (2)"], "Group mean (3)"),
+    ],
+)
+def test_plot_box_scatter_mean_legend_preserves_categories(segments, mean_label):
+    data = pd.DataFrame({"group": "A", "value": range(len(segments)), "hue": segments})
+    fig, ax = plot_box_scatter(data, "group", "value", point_hue="hue", show_mean=True)
+    try:
+        labels = [text.get_text() for text in ax.get_legend().get_texts()]
+        assert sorted(labels) == sorted([*segments, mean_label])
+        (diamond,) = [line for line in ax.lines if line.get_marker() == "D"]
+        assert diamond.get_label() == mean_label
+    finally:
+        plt.close(fig)
 
 
 def test_plot_distribution_over_time_missing_point_hue(time_series_data):

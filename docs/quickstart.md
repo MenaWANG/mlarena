@@ -4,11 +4,11 @@ MLArena supports Python 3.10–3.13. Start in a virtual environment and install
 the package from your terminal:
 
 ```bash
-python -m pip install mlarena==0.6.0
+python -m pip install mlarena==0.6.1
 ```
 
-In a notebook, use `%pip install mlarena==0.6.0`. LightGBM is optional;
-the example below uses scikit-learn and requires no dataset downloads.
+In a notebook, use `%pip install mlarena==0.6.1`. LightGBM is optional.
+The examples below use scikit-learn and require no dataset downloads.
 
 ## Train a binary classifier
 

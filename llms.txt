@@ -1,6 +1,6 @@
 # MLArena
 
-> Version: 0.6.0 | License: MIT | Python: 3.10–3.13
+> Version: 0.6.1 | License: MIT | Python: 3.10–3.13
 > An algorithm-agnostic machine learning toolkit for model training, diagnostics, and optimization. Built on `mlflow.pyfunc`, it provides a unified interface for any scikit-learn compatible model across classification and regression tasks.
 
 ## Quick Install
@@ -9,12 +9,12 @@ For the complete guide and API reference, see the
 [MLArena documentation](https://menawang.github.io/mlarena/).
 
 ```bash
-pip install mlarena==0.6.0
+pip install mlarena==0.6.1
 ```
 
 ## Public API
 
-MLArena 0.6.0 requires MLflow >=3.0.1,<4. The published 0.5.2 release
+Since 0.6.0, MLArena has required `mlflow>=3.0.1,<4`. The published 0.5.2 release
 retains its original dependencies. See [upgrade guidance](https://menawang.github.io/mlarena/upgrading.html)
 before updating a tracking server or managed runtime. Load newly logged models
 using the returned `model_info.model_uri`, not a constructed run-artifact URI.
@@ -99,8 +99,8 @@ from mlarena.utils import plot_box_scatter, is_primary_key, compare_groups
 
 | Function | Description |
 |---|---|
-| `plot_box_scatter(df, x, y, ...)` | Box + scatter plot with optional statistical tests (ANOVA, Welch, Kruskal) |
-| `plot_stacked_bar(df, ...)` | Stacked bar chart with chi-square / G-test |
+| `plot_box_scatter(df, x, y, ax=None, show_mean=False)` | Box and scatter plot with optional ANOVA, Welch or Kruskal tests. Pass a Matplotlib Axes via `ax` to reuse a subplot. Set `show_mean=True` to mark each group mean with a diamond. |
+| `plot_stacked_bar(df, x, y, ax=None)` | Stacked bar chart with optional chi-square or G-test. Pass a Matplotlib Axes via `ax` to reuse a subplot. |
 | `plot_metric_event_over_time(df, ...)` | Time series with event annotations and dual y-axes |
 | `plot_distribution_over_time(df, ...)` | Distribution over time with flexible aggregation |
 | `plot_stacked_bar_over_time(df, ...)` | Categorical distribution over time |
@@ -111,15 +111,26 @@ from mlarena.utils import plot_box_scatter, is_primary_key, compare_groups
 |---|---|
 | `compare_groups(df, ...)` | Statistical testing across groups with visualization |
 | `add_stratified_groups(df, ...)` | Create balanced groups with stratification |
+| `stratified_sample(population, n=n, stratifiers=cols, key_measures=None, random_seed=42)` | Draws `n` rows without replacement using proportional quotas across one or more stratifiers. Returns `(sample, report)`. Use a fixed seed to reproduce the draw and `report["strata"]` to compare planned and actual counts. |
 | `optimize_stratification_strategy(df, ...)` | Find optimal stratification columns |
 | `calculate_threshold_stats(...)` | Threshold statistics for classification |
 | `calculate_group_thresholds(...)` | Per-group threshold calculation |
-| `power_analysis_numeric(...)` | Power calculation for t-tests |
+| `power_analysis_numeric(effect_size, sample_size_per_group)` | Returns a dict with the achieved t-test power in `"power"`. |
 | `power_analysis_proportion(...)` | Power calculation for proportion tests |
-| `sample_size_numeric(...)` | Required sample size for numeric outcomes |
+| `sample_size_numeric(effect_size, power=0.8, alpha=0.05)` | Returns a dict with `"sample_size_per_group"` and `"total_sample_size"`. |
 | `sample_size_proportion(...)` | Required sample size for proportion tests |
 | `numeric_effectsize(...)` | Cohen's d effect size |
 | `calculate_cooks_d_like_influence(...)` | Algorithm-agnostic influence analysis (classification + regression) |
+
+For `power_analysis_numeric` and `sample_size_numeric`, the default `test_type="two_sample"` counts observations per independent, equally sized group. Use `"one_sample"` for the number of observations or `"paired"` for the number of pairs. For paired tests, standardize the mean difference by the standard deviation of the within-pair differences.
+
+For the minimum detectable effect in two independent, equally sized groups, import `mde_numeric` directly from its module. It returns Cohen's d, negative for `alternative="less"`.
+
+```python
+from mlarena.utils.stats_utils import mde_numeric
+
+d = mde_numeric(power=0.8, alpha=0.05, sample_size=100)  # 100 per group
+```
 
 **Data utilities** (`mlarena.utils.data_utils`)
 
@@ -192,7 +203,8 @@ best_pipeline = results["best_pipeline"]
 ## Known Side Effects for Agents
 
 - **Breaking change (0.5.2)**: `ML_PIPELINE` was removed (deprecated since v0.3.0). Use `MLPipeline` instead.
-- **Plotting**: Methods with `visualize=True` (default) call `plt.show()`. In headless environments, set `visualize=False` or configure `matplotlib.use("Agg")` before import.
+- **Plotting** — `evaluate()` and `tune()` default to `visualize=True`. In headless environments, set `visualize=False` or configure `matplotlib.use("Agg")` before import.
+- **Stratified sampling** — `stratified_sample()` defaults to `visualize=False`, which skips resampling and leaves `report["checks"]` empty. Set `visualize=True` to display the figure and populate the checks. The default is `n_resamples=10_000`. If only one sample is possible, the function evaluates it once.
 - **MLflow**: `evaluate(..., log_model=True)` and `tune(..., log_best_model=True)` require an **active MLflow run**. Both methods are safe by default (`log_model=False`, `log_best_model=False`). Pass `log_best_model=True` if you explicitly want tuning-time MLflow logging.
 - **Column order**: `predict()` auto-reorders columns to match training order and raises a `KeyError` if expected columns are missing.
 - **SHAP dependency**: `explain_case()` and `explain_dependence()` raise a warning and return early if `explain_model()` has not been called first.
@@ -204,6 +216,8 @@ best_pipeline = results["best_pipeline"]
 - [README](https://github.com/MenaWANG/mlarena/blob/master/README.md) — full feature matrix and visual examples
 - [Basic usage notebook](https://github.com/MenaWANG/mlarena/blob/master/examples/1.basic_usage.ipynb)
 - [Advanced usage notebook](https://github.com/MenaWANG/mlarena/blob/master/examples/2.advanced_usage.ipynb)
+- [Stratified sampling and representativeness checks](https://github.com/MenaWANG/mlarena/blob/master/examples/3.utils_stats.ipynb)
+- [A/B test power, sample size and minimum detectable effect](https://github.com/MenaWANG/mlarena/blob/master/examples/5.case_power_analysis.ipynb)
 - [Utils notebooks](https://github.com/MenaWANG/mlarena/blob/master/examples/) — plot, data, stats, io utilities
 - [CHANGELOG](https://github.com/MenaWANG/mlarena/blob/master/CHANGELOG.md)
 - [Upgrading guide](https://github.com/MenaWANG/mlarena/blob/master/docs/upgrading.md) — breaking changes and migrations

@@ -41,18 +41,25 @@ def plot_box_scatter(
     stat_annotation_pos: Tuple[float, float] = (0.02, 0.98),
     stat_annotation_fontsize: int = 10,
     stat_annotation_bbox: bool = True,
+    ax: Optional[plt.Axes] = None,
+    show_mean: bool = False,
 ):
     """
     Draws a box plot with optional scatter overlay and customizable coloring behavior.
 
     Parameters
     ----------
+    ax : matplotlib.axes.Axes, optional
+        Axes to draw on. By default, create a standalone figure.
     data : pd.DataFrame
         DataFrame containing the data.
     x : str
         Column name for categorical items.
     y : str
         Column name for numerical values.
+    show_mean : bool, default=False
+        Mark each group's arithmetic mean with a white diamond outlined in the
+        box color. The horizontal line in each box marks the median.
     title : str, default="Box Plot with Scatter Overlay"
         Title of the plot.
     xlabel : str, optional
@@ -226,9 +233,14 @@ def plot_box_scatter(
         return results
 
     # Continue with plotting code
-    fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
+    if ax is None:
+        fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
+    else:
+        fig = ax.figure
 
     num_categories = len(categories)
+    if show_mean:
+        data = data.dropna(subset=[y])
     data_per_category = [data[data[x] == cat][y].values for cat in categories]
 
     # Determine color palette
@@ -265,6 +277,16 @@ def plot_box_scatter(
         data_per_category,
         patch_artist=True,
         showfliers=False,
+        showmeans=show_mean,
+        meanline=False,
+        meanprops=dict(
+            marker="D",
+            markersize=7,
+            markerfacecolor="white",
+            markeredgewidth=1.5,
+            linestyle="none",
+            zorder=5,
+        ),
         boxprops=dict(linewidth=1),
         medianprops=dict(color="black", linewidth=1),
     )
@@ -272,6 +294,9 @@ def plot_box_scatter(
     for patch, face_color, edge_color in zip(bp["boxes"], box_colors, edge_colors):
         patch.set_facecolor(face_color)
         patch.set_edgecolor(edge_color)
+
+    for marker, box in zip(bp["means"], bp["boxes"]):
+        marker.set_markeredgecolor(box.get_edgecolor())
 
     # Scatter overlay
     for idx, cat in enumerate(categories):
@@ -313,7 +338,16 @@ def plot_box_scatter(
                 edgecolor="none",
             )
 
-    # Legend only for point_hue
+    if show_mean and bp["means"]:
+        # A unique mean label keeps legend deduplication from hiding a hue category.
+        existing_labels = set(ax.get_legend_handles_labels()[1])
+        label = "Mean" if "Mean" not in existing_labels else "Group mean"
+        suffix = 2
+        while label in existing_labels:
+            label = f"Group mean ({suffix})"
+            suffix += 1
+        bp["means"][0].set_label(label)
+
     if point_hue:
         handles, labels = ax.get_legend_handles_labels()
         # Remove duplicates while preserving order
@@ -329,6 +363,8 @@ def plot_box_scatter(
                 loc="upper left",
                 borderaxespad=0.0,
             )
+    elif show_mean and bp["means"]:
+        ax.legend(loc="upper right")
 
     # Axis labels and title
     ax.set_xticks(range(1, num_categories + 1))
@@ -414,12 +450,14 @@ def plot_stacked_bar(
     stat_annotation_pos: Tuple[float, float] = (0.02, 0.98),
     stat_annotation_fontsize: int = 10,
     stat_annotation_bbox: bool = True,
+    ax: Optional[plt.Axes] = None,
 ):
     """
     Plot a stacked bar chart showing the distribution of a categorical variable,
     either in percentage or actual counts.
 
     Parameters:
+        ax (matplotlib.axes.Axes, optional): Axes to draw on. By default, create a standalone figure.
         data (pd.DataFrame): Input DataFrame.
         x (str): Name of the categorical column for x-axis.
         y (str): Name of the categorical column for stacking.
@@ -589,7 +627,10 @@ def plot_stacked_bar(
         data_to_plot.rename(columns=label_dict, inplace=True)
 
     # Plotting
-    fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
+    if ax is None:
+        fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
+    else:
+        fig = ax.figure
     data_to_plot.plot(
         kind="bar",
         stacked=True,

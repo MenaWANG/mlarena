@@ -12,6 +12,7 @@ or environment-specific configuration.
 | Charts and visual analysis | [Plot utilities](https://github.com/MenaWANG/mlarena/blob/master/examples/3.utils_plot.ipynb) |
 | Data cleaning | [Data utilities](https://github.com/MenaWANG/mlarena/blob/master/examples/3.utils_data.ipynb) |
 | Statistical analysis | [Statistics utilities](https://github.com/MenaWANG/mlarena/blob/master/examples/3.utils_stats.ipynb) |
+| A/B test planning | [Power analysis and sample size](https://github.com/MenaWANG/mlarena/blob/master/examples/5.case_power_analysis.ipynb) |
 | Input and output | [I/O utilities](https://github.com/MenaWANG/mlarena/blob/master/examples/3.utils_io.ipynb) |
 | Modeling decisions | [ML discussions](https://github.com/MenaWANG/mlarena/blob/master/examples/4.ml_discussions.ipynb) |
 

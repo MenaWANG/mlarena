@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-12-29
+
+### Fixed
+
+- Stacked bar legends follow the bars from top to bottom. `plot_stacked_bar()` and `plot_stacked_bar_over_time()` place legends on the right when space permits, use multiple columns for tall legends, and can move wide legends below the chart. Long labels may be shortened with `...` to keep the chart readable. Categorical panels in `stratified_sample()` use the same layout.
+
 ## [0.6.1] - 2026-12-22
 
 ### Added

@@ -5,7 +5,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mlarena.utils.plot_utils import plot_box_scatter
+from mlarena.utils.plot_utils import (
+    plot_box_scatter,
+    plot_stacked_bar,
+    plot_stacked_bar_over_time,
+)
 
 
 @pytest.fixture
@@ -35,6 +39,76 @@ def time_series_data():
         }
     )
     return data
+
+
+@pytest.mark.parametrize("plot", [plot_stacked_bar, plot_stacked_bar_over_time])
+@pytest.mark.parametrize("n_categories", [10, 40])
+def test_stacked_bar_legend_fits_and_follows_stack(plot, n_categories):
+    data = pd.DataFrame(
+        {
+            "date": pd.date_range("2026-01-01", periods=n_categories),
+            "team": [f"Team {i:02d}" for i in range(n_categories)],
+        }
+    )
+    fig, ax = plot(data, "date", "team")
+    try:
+        fig.canvas.draw()
+        legend = ax.get_legend()
+        labels = legend.get_texts()
+        assert [label.get_text() for label in labels] == data["team"].tolist()[::-1]
+        bounds = legend.get_window_extent()
+        assert bounds.height <= ax.bbox.height
+        assert bounds.x0 >= ax.bbox.x1
+        assert 0 <= ax.bbox.y1 - bounds.y1 <= labels[0].get_window_extent().height
+        columns = {label.get_window_extent().x0 for label in labels}
+        if n_categories == 10:
+            assert len(columns) == 1
+        else:
+            assert len(columns) > 1
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("plot", [plot_stacked_bar, plot_stacked_bar_over_time])
+def test_stacked_bar_shortens_only_wide_legend_labels(plot):
+    teams = ["A", "B"] + [
+        f"North America - Enterprise Accounts - Region {i:02d}" for i in range(38)
+    ]
+    data = pd.DataFrame(
+        {"date": pd.date_range("2026-01-01", periods=40), "team": teams}
+    )
+    fig, ax = plot(data, "date", "team")
+    try:
+        fig.canvas.draw()
+        legend = ax.get_legend()
+        labels = [text.get_text() for text in legend.get_texts()]
+        assert labels[-2:] == ["B", "A"]
+        assert len(set(labels)) == len(teams)
+        for shown, original in zip(labels[:-2], reversed(teams[2:])):
+            prefix, suffix = shown.split("...")
+            assert prefix and original.startswith(prefix)
+            assert original.endswith(suffix)
+        assert [bars.get_label() for bars in ax.containers] == teams
+        bounds = legend.get_window_extent()
+        assert bounds.x1 <= fig.bbox.x1
+        assert bounds.y0 >= 0
+        assert ax.bbox.height >= fig.bbox.height / 2
+    finally:
+        plt.close(fig)
+
+
+def test_stacked_bar_legend_respects_fixed_subplots():
+    data = pd.DataFrame({"day": ["Monday", "Tuesday"], "team": ["North", "South"]})
+    fig, axes = plt.subplots(1, 2)
+    try:
+        for ax in axes:
+            plot_stacked_bar(data, "day", "team", ax=ax)
+        fig.canvas.draw()
+        left, right = axes
+        assert not left.get_legend().get_window_extent().overlaps(right.bbox)
+        assert right.get_legend().get_window_extent().x1 <= fig.bbox.x1
+    finally:
+        plt.close(fig)
 
 
 def test_plot_box_scatter_missing_point_hue(sample_data):

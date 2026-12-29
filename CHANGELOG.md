@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.3] - 2026-12-30
+
+### Changed
+
+- With `visualize=True`, `stratified_sample()` keeps each categorical legend to the right of its bars. If the panel needs more than half a row, it spans the full row. The report can widen for large legends and keeps the plotting areas equally tall.
+- `plot_box_scatter()` now adjusts point opacity for each group based on how much the points overlap in the final layout. Set `point_alpha` to a number from 0 to 1 for fixed opacity. Numeric panels in `stratified_sample()` use the same automatic setting in place of the fixed value of 0.35.
+- `plot_box_scatter()` draws the boxes, whiskers and median lines above the points with a thin white outline. This keeps the quartile boundaries visible even where points of the same color overlap densely. When you set `point_hue`, the boxes have transparent interiors so you can see the colored points inside.
+
 ## [0.6.2] - 2026-12-29
 
 ### Fixed

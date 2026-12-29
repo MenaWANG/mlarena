@@ -1,12 +1,14 @@
 import warnings
 from collections import Counter
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import matplotlib.colors as mcolors
 import matplotlib.dates as mdates
+import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.collections import PathCollection
 from matplotlib.legend import Legend
 from matplotlib.transforms import offset_copy
 from scipy import stats
@@ -21,6 +23,41 @@ __all__ = [
 ]
 
 
+def _scatter_opacity(ax: plt.Axes, offsets: np.ndarray, point_size: float) -> float:
+    """Estimate overlap in marker-sized cells in display coordinates."""
+    if point_size <= 0:
+        return 0.6
+    pixels = ax.transData.transform(offsets)
+    pixels = pixels[np.isfinite(pixels).all(axis=1)]
+    if len(pixels) < 3:
+        return 0.6
+    marker_width = np.sqrt(point_size) * ax.figure.dpi / 72
+    cells = np.floor(pixels / marker_width)
+    _, inverse, counts = np.unique(
+        cells, axis=0, return_inverse=True, return_counts=True
+    )
+    # Each point contributes its cell's occupancy, so a sparse tail cannot
+    # outweigh a dense peak just because it spans more cells.
+    overlap = np.percentile(counts[inverse.ravel()], 95)
+    return float(np.clip(1 - 0.1 ** (1 / overlap), 0.03, 0.6))
+
+
+def _set_scatter_opacity(
+    ax: plt.Axes, groups: Optional[Iterable[Sequence[PathCollection]]] = None
+) -> None:
+    """Apply one opacity per group after the axes have been laid out."""
+    if groups is None:
+        # Numeric report panels use one scatter collection per group.
+        groups = ([points] for points in ax.collections)
+    for group in groups:
+        offsets = group[0].get_offsets()
+        if len(group) > 1:
+            offsets = np.ma.concatenate([points.get_offsets() for points in group])
+        opacity = _scatter_opacity(ax, offsets.filled(np.nan), group[0].get_sizes()[0])
+        for points in group:
+            points.set_alpha(opacity)
+
+
 def plot_box_scatter(
     data: pd.DataFrame,
     x: str,
@@ -30,7 +67,7 @@ def plot_box_scatter(
     ylabel: Optional[str] = None,
     point_hue: Optional[str] = None,
     point_size: int = 30,
-    point_alpha: float = 0.6,
+    point_alpha: Optional[float] = None,
     jitter: float = 0.1,
     box_alpha: float = 0.3,
     single_color_box: bool = False,
@@ -74,8 +111,9 @@ def plot_box_scatter(
         If column does not exist, a warning will be issued and the plot will be created without point_hue coloring.
     point_size : int, default=30
         Size of the overlaid scatter points.
-    point_alpha : float, default=0.6
-        Transparency level for points.
+    point_alpha : float, optional
+        Set a fixed opacity between 0 and 1. By default, each group uses
+        opacity 0.6 for sparse points and fades overlapping points down to 0.03.
     jitter : float, default=0.1
         Amount of horizontal jitter for points.
     box_alpha : float, default=0.3
@@ -251,7 +289,7 @@ def plot_box_scatter(
 
     if point_hue:
         # Boxes are transparent with black outlines
-        box_colors = ["white"] * num_categories
+        box_colors = ["none"] * num_categories
         edge_colors = ["black"] * num_categories
 
         hue_levels = sorted(data[point_hue].dropna().unique())
@@ -275,10 +313,12 @@ def plot_box_scatter(
         ]
         edge_colors = [c for c in (palette or default_colors[:num_categories])]
 
-    # Boxplot
+    # A white outline separates the box and whiskers from dense, same-color points.
+    outline = [pe.withStroke(linewidth=3, foreground="white")]
     bp = ax.boxplot(
         data_per_category,
         patch_artist=True,
+        zorder=4,
         showfliers=False,
         showmeans=show_mean,
         meanline=False,
@@ -290,8 +330,10 @@ def plot_box_scatter(
             linestyle="none",
             zorder=5,
         ),
-        boxprops=dict(linewidth=1),
-        medianprops=dict(color="black", linewidth=1),
+        boxprops=dict(linewidth=1, path_effects=outline),
+        whiskerprops=dict(path_effects=outline),
+        capprops=dict(path_effects=outline),
+        medianprops=dict(color="black", linewidth=1, path_effects=outline),
     )
 
     for patch, face_color, edge_color in zip(bp["boxes"], box_colors, edge_colors):
@@ -301,8 +343,10 @@ def plot_box_scatter(
     for marker, box in zip(bp["means"], bp["boxes"]):
         marker.set_markeredgecolor(box.get_edgecolor())
 
-    # Scatter overlay
+    # Scatter points sit below the box plot in both color modes.
+    scatter_groups = []
     for idx, cat in enumerate(categories):
+        first = len(ax.collections)
         y_values = data[data[x] == cat][y].values
         x_jittered = np.random.normal(loc=idx + 1, scale=jitter, size=len(y_values))
 
@@ -340,6 +384,8 @@ def plot_box_scatter(
                 alpha=point_alpha,
                 edgecolor="none",
             )
+        if point_alpha is None and len(ax.collections) > first:
+            scatter_groups.append(ax.collections[first:])
 
     if show_mean and bp["means"]:
         # A unique mean label keeps legend deduplication from hiding a hue category.
@@ -427,6 +473,11 @@ def plot_box_scatter(
             zorder=10,
         )
 
+    if scatter_groups:
+        # Titles, ticks and legends can all change the display coordinates.
+        fig.canvas.figure.draw_without_rendering()
+        _set_scatter_opacity(ax, scatter_groups)
+
     if return_stats:
         return fig, ax, results
     else:
@@ -480,7 +531,14 @@ def _shorten_legend_labels(legend: Legend, max_width: float) -> None:
         text.set_text(value)
 
 
-def _set_stacked_bar_legend(ax: plt.Axes, title: str, *, standalone: bool) -> None:
+def _set_stacked_bar_legend(
+    ax: plt.Axes,
+    title: str,
+    *,
+    standalone: bool,
+    max_height: Optional[float] = None,
+    allow_below: bool = True,
+) -> None:
     """Align the legend with the top right of the plot and follow the stack order."""
     side_options = dict(
         title=title, reverse=True, loc="upper left", bbox_to_anchor=(1, 1)
@@ -501,7 +559,10 @@ def _set_stacked_bar_legend(ax: plt.Axes, title: str, *, standalone: bool) -> No
     # Matplotlib fills each column from top to bottom.
     entries = len(legend.get_texts())
     columns = 1
-    while columns < entries and bounds.height > ax.bbox.height:
+    available_height = ax.bbox.height
+    if max_height is not None:
+        available_height = min(available_height, max_height)
+    while columns < entries and bounds.height > available_height:
         columns += 1
         legend = ax.legend(**side_options, ncols=columns)
         bounds = legend.get_window_extent()
@@ -515,6 +576,11 @@ def _set_stacked_bar_legend(ax: plt.Axes, title: str, *, standalone: bool) -> No
         legend.set_in_layout(True)
         return
     if bounds.width <= ax.bbox.width / 2 and bounds.height <= ax.bbox.height:
+        legend.set_in_layout(True)
+        return
+    if not allow_below:
+        # The sampling report can widen the figure after measuring all panels.
+        _shorten_legend_labels(legend, ax.bbox.width / 2)
         legend.set_in_layout(True)
         return
 

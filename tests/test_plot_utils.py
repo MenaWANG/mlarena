@@ -170,6 +170,11 @@ def test_plot_box_scatter_with_valid_point_hue(sample_data):
     # Should have two unique colors for 'X' and 'Y'
     assert len(all_colors) == 2
 
+    # The outlines sit above the scatter, so the box interiors must be clear.
+    assert all(box.get_facecolor()[-1] == 0 for box in ax.patches)
+    scatter_zorder = max(points.get_zorder() for points in scatter_points)
+    assert all(box.get_zorder() > scatter_zorder for box in ax.patches)
+
     plt.close(fig)
 
 
@@ -194,6 +199,60 @@ def test_plot_box_scatter_without_point_hue(sample_data):
     assert len(unique_colors) == 1
 
     plt.close(fig)
+
+
+@pytest.mark.parametrize("point_hue", [None, "segment"])
+def test_plot_box_scatter_adapts_opacity_per_group(point_hue):
+    data = pd.DataFrame(
+        {
+            "group": ["dense"] * 100 + ["sparse"] * 2,
+            "value": [1.0] * 100 + [0.0, 2.0],
+            "segment": ["A", "B"] * 51,
+        }
+    )
+    for opacity in (None, 0.25):
+        fig, ax = plot_box_scatter(
+            data, "group", "value", point_hue=point_hue, point_alpha=opacity, jitter=0
+        )
+        try:
+            alphas = [points.get_alpha() for points in ax.collections]
+            if opacity is None:
+                assert 0 < alphas[0] < alphas[-1] == 0.6
+                if point_hue:
+                    assert alphas[0] == alphas[1]
+            else:
+                assert all(alpha == opacity for alpha in alphas)
+        finally:
+            plt.close(fig)
+
+
+def test_plot_box_scatter_dense_peak_with_sparse_tail():
+    data = pd.DataFrame(
+        {"group": "A", "value": np.r_[np.zeros(1000), np.arange(1, 41)]}
+    )
+    fig, ax = plot_box_scatter(data, "group", "value", jitter=0)
+    try:
+        assert ax.collections[0].get_alpha() == pytest.approx(0.03)
+    finally:
+        plt.close(fig)
+
+
+def test_plot_box_scatter_opacity_uses_final_layout():
+    data = pd.DataFrame({"group": "A", "value": np.arange(500)})
+    fig, ax = plot_box_scatter(data, "group", "value", jitter=0, figsize=(6, 2))
+    try:
+        fig.canvas.draw()
+        points = ax.collections[0]
+        width = np.sqrt(points.get_sizes()[0]) * fig.dpi / 72
+        pixels = ax.transData.transform(points.get_offsets())
+        # With zero jitter, each horizontal strip is one occupied cell.
+        _, rows, counts = np.unique(
+            np.floor(pixels[:, 1] / width), return_inverse=True, return_counts=True
+        )
+        overlap = np.percentile(counts[rows], 95)
+        assert points.get_alpha() == pytest.approx(1 - 0.1 ** (1 / overlap))
+    finally:
+        plt.close(fig)
 
 
 @pytest.mark.parametrize("point_hue", [None, "segment"])

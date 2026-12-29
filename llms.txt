@@ -1,6 +1,6 @@
 # MLArena
 
-> Version: 0.6.2 | License: MIT | Python: 3.10–3.13
+> Version: 0.6.3 | License: MIT | Python: 3.10–3.13
 > An algorithm-agnostic machine learning toolkit for model training, diagnostics, and optimization. Built on `mlflow.pyfunc`, it provides a unified interface for any scikit-learn compatible model across classification and regression tasks.
 
 ## Quick Install
@@ -9,7 +9,7 @@ For the complete guide and API reference, see the
 [MLArena documentation](https://menawang.github.io/mlarena/).
 
 ```bash
-pip install mlarena==0.6.2
+pip install mlarena==0.6.3
 ```
 
 ## Public API
@@ -99,7 +99,7 @@ from mlarena.utils import plot_box_scatter, is_primary_key, compare_groups
 
 | Function | Description |
 |---|---|
-| `plot_box_scatter(df, x, y, ax=None, show_mean=False)` | Box and scatter plot with optional ANOVA, Welch or Kruskal tests. Pass a Matplotlib Axes via `ax` to reuse a subplot. Set `show_mean=True` to mark each group mean with a diamond. |
+| `plot_box_scatter(df, x, y, ax=None, show_mean=False, point_alpha=None)` | Compare individual observations and group distributions with optional ANOVA, Welch or Kruskal tests. Point opacity adapts to overlap in each group. Thin white outlines keep quartiles, medians and whiskers visible over dense points. Pass a number from 0 to 1 for fixed opacity. Set `show_mean=True` to mark each group mean with a diamond. Pass a Matplotlib Axes via `ax` to reuse a subplot. |
 | `plot_stacked_bar(df, x, y, ax=None)` | Stacked bar chart with optional chi-square or G-test. Pass a Matplotlib Axes via `ax` to reuse a subplot. |
 | `plot_metric_event_over_time(df, ...)` | Time series with event annotations and dual y-axes |
 | `plot_distribution_over_time(df, ...)` | Distribution over time with flexible aggregation |
@@ -204,7 +204,7 @@ best_pipeline = results["best_pipeline"]
 
 - **Breaking change (0.5.2)**: `ML_PIPELINE` was removed (deprecated since v0.3.0). Use `MLPipeline` instead.
 - **Plotting** — `evaluate()` and `tune()` default to `visualize=True`. In headless environments, set `visualize=False` or configure `matplotlib.use("Agg")` before import.
-- **Stratified sampling** — `stratified_sample()` defaults to `visualize=False`, which skips resampling and leaves `report["checks"]` empty. Set `visualize=True` to display the figure and populate the checks. The default is `n_resamples=10_000`. If only one sample is possible, the function evaluates it once.
+- **Stratified sampling** — `stratified_sample()` defaults to `visualize=False`, which skips resampling and leaves `report["checks"]` empty. Set `visualize=True` to display the figure and populate the checks. In numeric panels, points show individual population and sample values, diamonds mark their means, and the title compares the sample mean with the central 95% of resampled means. The default is `n_resamples=10_000`. If only one sample is possible, the function evaluates it once.
 - **MLflow**: `evaluate(..., log_model=True)` and `tune(..., log_best_model=True)` require an **active MLflow run**. Both methods are safe by default (`log_model=False`, `log_best_model=False`). Pass `log_best_model=True` if you explicitly want tuning-time MLflow logging.
 - **Column order**: `predict()` auto-reorders columns to match training order and raises a `KeyError` if expected columns are missing.
 - **SHAP dependency**: `explain_case()` and `explain_dependence()` raise a warning and return early if `explain_model()` has not been called first.

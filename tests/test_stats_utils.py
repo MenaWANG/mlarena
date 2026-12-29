@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mlarena.utils.plot_utils import _scatter_opacity
 from mlarena.utils.stats_utils import (
     add_stratified_groups,
     calculate_group_thresholds,
@@ -393,6 +394,11 @@ class TestStratifiedSample:
             show.assert_called_once_with()
             combined = report["figure"]
             assert set(plt.get_fignums()) - open_figures == {combined.number}
+            combined.canvas.draw()
+            region, spend, converted = combined.axes
+            assert region.bbox.y0 == pytest.approx(spend.bbox.y0)
+            assert region.bbox.x0 == pytest.approx(converted.bbox.x0)
+            assert region.bbox.x1 < spend.bbox.x0
             assert (
                 combined.texts[0].get_text()
                 == "Stratified sample · 3 of 4 rows (75.0%)\nStratified by region · Resamples: 10,000"
@@ -438,6 +444,114 @@ class TestStratifiedSample:
             plt.close(report["figure"])
             for fig in figures.values():
                 plt.close(fig)
+
+    @pytest.mark.parametrize(
+        "count, prefix",
+        [(40, "North America - Enterprise Accounts - Region"), (50, "Team")],
+    )
+    def test_combined_report_fits_two_large_legends(self, count, prefix):
+        labels = [f"{prefix} {i:02d}" for i in range(count)]
+        population = pd.DataFrame({"region": labels * 2, "office": labels[::-1] * 2})
+        _, report = stratified_sample(
+            population,
+            n=count,
+            stratifiers="region",
+            key_measures="office",
+            visualize=True,
+            n_resamples=10,
+        )
+        figure = report["figure"]
+        try:
+            figure.canvas.draw()
+            for ax in figure.axes:
+                legend = ax.get_legend()
+                assert len({text.get_text() for text in legend.get_texts()}) == count
+                bounds = legend.get_window_extent()
+                assert figure.bbox.contains(*bounds.p0)
+                assert figure.bbox.contains(*bounds.p1)
+                assert all(not bounds.overlaps(other.bbox) for other in figure.axes)
+                assert ax.bbox.height >= 2 * figure.dpi
+        finally:
+            plt.close(figure)
+            for panel in report["figures"].values():
+                plt.close(panel)
+
+    @pytest.mark.parametrize("count", [40, 100, 200])
+    def test_combined_report_with_many_strata_and_two_numeric_measures(self, count):
+        total = 10 * count
+        population = pd.DataFrame(
+            {
+                "region": [f"Team {i:02d}" for i in range(count)] * 10,
+                "sales": np.arange(total),
+                "units": np.arange(total) % 5,
+            }
+        )
+        _, report = stratified_sample(
+            population,
+            n=total // 4,
+            stratifiers="region",
+            key_measures=["sales", "units"],
+            visualize=True,
+            n_resamples=10,
+        )
+        figure = report["figure"]
+        try:
+            figure.canvas.draw()
+            region, sales, units = figure.axes
+            legend = region.get_legend()
+            assert len({text.get_text() for text in legend.get_texts()}) == count
+            bounds = legend.get_window_extent()
+            assert figure.bbox.contains(*bounds.p0)
+            assert figure.bbox.contains(*bounds.p1)
+            assert all(not bounds.overlaps(ax.bbox) for ax in figure.axes)
+            assert bounds.x0 >= region.bbox.x1
+            assert bounds.height <= region.bbox.height
+            assert region.bbox.y0 > sales.bbox.y1
+            assert sales.bbox.y0 == pytest.approx(units.bbox.y0)
+            assert sales.bbox.x1 < units.bbox.x0
+            assert bounds.x1 > units.bbox.x0
+            assert region.bbox.height == pytest.approx(sales.bbox.height, abs=1)
+            assert region.bbox.height == pytest.approx(units.bbox.height, abs=1)
+            for ax in (sales, units):
+                assert [len(points.get_offsets()) for points in ax.collections] == [
+                    total,
+                    total // 4,
+                ]
+                assert sum(line.get_marker() == "D" for line in ax.lines) == 2
+        finally:
+            plt.close(figure)
+            for panel in report["figures"].values():
+                plt.close(panel)
+
+    def test_numeric_opacity_uses_final_report_layout(self):
+        population = pd.DataFrame(
+            {"region": ["East", "West"] * 500, "sales": np.arange(1000)}
+        )
+        with patch(
+            "numpy.random.normal",
+            side_effect=lambda loc, scale, size: np.full(size, loc),
+        ):
+            _, report = stratified_sample(
+                population,
+                n=500,
+                stratifiers="region",
+                key_measures="sales",
+                visualize=True,
+                n_resamples=10,
+            )
+        try:
+            for figure in (report["figure"], report["figures"]["measure:sales"]):
+                figure.canvas.draw()
+                ax = figure.axes[-1]
+                for points in ax.collections:
+                    expected = _scatter_opacity(
+                        ax, points.get_offsets(), points.get_sizes()[0]
+                    )
+                    assert points.get_alpha() == pytest.approx(expected)
+        finally:
+            plt.close(report["figure"])
+            for panel in report["figures"].values():
+                plt.close(panel)
 
     def test_titles_for_matching_shares_absent_true_and_missing_sample_values(self):
         population = pd.DataFrame(

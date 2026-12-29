@@ -357,7 +357,98 @@ def _plot_stratified_shares(
         )
         ax.set_xlabel("")
         _set_comparison_title(ax, title, check["status"])
+    # Keep earlier legends from reducing the space measured for later panels.
+    panel.get_legend().set_in_layout(False)
     return fig, check
+
+
+def _fit_stratified_panels(figure: plt.Figure) -> None:
+    """Give wide categorical panels a full row before reserving legend space."""
+    figure.draw_without_rendering()
+    rows, cols = figure.axes[0].get_subplotspec().get_gridspec().get_geometry()
+    categorical = [
+        ax
+        for ax in figure.axes
+        if ax.get_legend() and not ax.get_legend().get_in_layout()
+    ]
+    wide = set()
+    for ax in categorical:
+        legend = ax.get_legend()
+        bounds = legend.get_window_extent()
+        shortened = any(
+            text.get_text() != bars.get_label()
+            for text, bars in zip(legend.get_texts(), reversed(ax.containers))
+        )
+        if (
+            shortened
+            or bounds.x0 < ax.bbox.x1
+            or bounds.width > ax.bbox.width / 2
+            or bounds.height > ax.bbox.height
+        ):
+            wide.add(ax)
+
+    if wide:
+        # Pack adjacent half-width panels in order. A full-width panel starts
+        # a new row, even if the previous row is only half occupied.
+        panel_height = min(ax.bbox.height for ax in figure.axes)
+        layout = []
+        for ax in figure.axes:
+            if (
+                ax in wide
+                or not layout
+                or len(layout[-1]) == cols
+                or layout[-1][0] in wide
+            ):
+                layout.append([ax])
+            else:
+                layout[-1].append(ax)
+        rows = len(layout)
+        grid = figure.add_gridspec(rows, 1)
+        for index, panels in enumerate(layout):
+            if panels[0] in wide:
+                panels[0].set_subplotspec(grid[index])
+            else:
+                # A separate grid keeps the full-width legend's right margin
+                # from narrowing the panels in other rows.
+                pair = grid[index].subgridspec(1, cols)
+                for column, ax in enumerate(panels):
+                    ax.set_subplotspec(pair[column])
+        figure.set_figheight(4.4 * rows + 1)
+        figure.draw_without_rendering()
+        for ax in categorical:
+            if ax not in wide:
+                continue
+            put._set_stacked_bar_legend(
+                ax, "", standalone=False, max_height=panel_height, allow_below=False
+            )
+            ax.get_legend().set_in_layout(False)
+
+    extra_width = 0.0
+    for ax in categorical:
+        legend = ax.get_legend()
+        bounds = legend.get_window_extent()
+        # Leave at least half the available width for the bars.
+        span = cols if ax in wide else 1
+        extra_width = max(extra_width, (bounds.width - ax.bbox.width / 2) / span)
+        legend.set_in_layout(True)
+
+    if extra_width:
+        figure.set_figwidth(figure.get_figwidth() + cols * extra_width / figure.dpi)
+
+    if wide:
+        # Independent rows have different title and tick margins. Balance the
+        # measured axes heights, allowing for constrained layout's padding.
+        ratios = np.ones(rows)
+        for _ in range(6):
+            figure.draw_without_rendering()
+            heights = np.array([panels[0].bbox.height for panels in layout])
+            if np.ptp(heights) < 0.5:
+                return
+            # Scale corrections by the measured plotting height, excluding
+            # the space reserved for the heading, titles and tick labels.
+            ratios += 1 - heights / heights.mean()
+            grid.set_height_ratios(ratios)
+    figure.draw_without_rendering()
 
 
 def _stratified_reference_ranges(
@@ -497,13 +588,16 @@ def _plot_stratified_mean(
             title="",
             ylabel=values.name,
             point_size=12,
-            point_alpha=0.35,
+            # Defer automatic opacity until the report titles and layout are final.
+            point_alpha=0.6,
             xticklabel_rotation=0,
             ax=ax,
             show_mean=True,
         )
         ax.set_xlabel("")
         _set_comparison_title(ax, title, status)
+    fig.draw_without_rendering()
+    put._set_scatter_opacity(fig.axes[0])
     return fig
 
 
@@ -544,7 +638,9 @@ def stratified_sample(
         seed. Reference simulations use a separate fixed seed.
     visualize : bool, default=False
         Display a summary figure with one panel per individual stratifier and key
-        measure. Diamonds mark the arithmetic mean for each group. Numeric
+        measure. A categorical panel can span both columns to make room for
+        its legend on the right. The figure can widen for large legends.
+        Diamonds mark the arithmetic mean for each group. Numeric
         panels compare the observed sample mean with the central 95% of
         means from simulated draws using the
         same quotas and sampling without replacement. A fixed, separate seed
@@ -836,6 +932,11 @@ def stratified_sample(
     )
 
     if visualize:
+        _fit_stratified_panels(figure)
+        for col in numeric_cols:
+            panel = panels.get(f"measure:{col}")
+            if panel is not None:
+                put._set_scatter_opacity(panel)
         plt.show()
 
     return sample, {

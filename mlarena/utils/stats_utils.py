@@ -350,13 +350,12 @@ def _plot_stratified_shares(
             data,
             "source",
             "value",
-            title="",
+            title=title,
             label_dict=code_labels,
             xticklabel_rotation=0,
             ax=ax,
         )
         ax.set_xlabel("")
-        ax.legend(reverse=True)
         _set_comparison_title(ax, title, check["status"])
     return fig, check
 
@@ -2315,6 +2314,7 @@ def calculate_cooks_d_like_influence(
                 fontsize=10,
                 framealpha=0.9,
                 ncol=1,
+                reverse=True,
             )
             sns.despine(ax=ax_dist)
 

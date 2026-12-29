@@ -1,4 +1,5 @@
 import warnings
+from collections import Counter
 from typing import Dict, List, Optional, Tuple, Union
 
 import matplotlib.colors as mcolors
@@ -6,6 +7,8 @@ import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.legend import Legend
+from matplotlib.transforms import offset_copy
 from scipy import stats
 from statsmodels.stats.oneway import _fstat2effectsize, anova_oneway
 
@@ -430,6 +433,118 @@ def plot_box_scatter(
         return fig, ax
 
 
+def _shorten_legend_labels(legend: Legend, max_width: float) -> None:
+    """Fit the longest readable prefixes using the legend's actual font and DPI."""
+    texts = legend.get_texts()
+    labels = [text.get_text() for text in texts]
+    if not labels or legend.get_window_extent().width <= max_width:
+        return
+
+    def abbreviate(length: int) -> List[str]:
+        prefixes = [
+            label if len(label) <= length + 3 else label[:length] + "..."
+            for label in labels
+        ]
+        counts = Counter(prefixes)
+        # Preserve a distinguishing suffix for categories with the same prefix.
+        for tail in range(1, length):
+            if max(counts.values()) == 1:
+                break
+            prefixes = [
+                (
+                    label[: length - tail] + "..." + label[-tail:]
+                    if counts[prefix] > 1 and len(label) > length + 3
+                    else prefix
+                )
+                for label, prefix in zip(labels, prefixes)
+            ]
+            counts = Counter(prefixes)
+        return prefixes
+
+    low, high = 1, max(map(len, labels))
+    distinct = len(set(labels))
+    best = labels
+    while low <= high:
+        length = (low + high) // 2
+        candidate = abbreviate(length)
+        for text, value in zip(texts, candidate):
+            text.set_text(value)
+        if len(set(candidate)) < distinct:
+            low = length + 1
+        elif legend.get_window_extent().width <= max_width:
+            best = candidate
+            low = length + 1
+        else:
+            high = length - 1
+    for text, value in zip(texts, best):
+        text.set_text(value)
+
+
+def _set_stacked_bar_legend(ax: plt.Axes, title: str, *, standalone: bool) -> None:
+    """Align the legend with the top right of the plot and follow the stack order."""
+    side_options = dict(
+        title=title, reverse=True, loc="upper left", bbox_to_anchor=(1, 1)
+    )
+    legend = ax.legend(**side_options)
+    bounds = legend.get_window_extent()
+    fixed_layout = ax.figure.get_layout_engine() is None
+    if not fixed_layout and (
+        bounds.height <= ax.bbox.height / 2 and bounds.width <= ax.bbox.width / 2
+    ):
+        return
+
+    # Measure the available space before the legend takes up part of the subplot.
+    legend.set_in_layout(False)
+    ax.figure.draw_without_rendering()
+    bounds = legend.get_window_extent()
+
+    # Matplotlib fills each column from top to bottom.
+    entries = len(legend.get_texts())
+    columns = 1
+    while columns < entries and bounds.height > ax.bbox.height:
+        columns += 1
+        legend = ax.legend(**side_options, ncols=columns)
+        bounds = legend.get_window_extent()
+    if fixed_layout:
+        # With fixed subplot positions, Matplotlib cannot reserve room outside.
+        if bounds.x1 > ax.figure.bbox.x1 or any(
+            other is not ax and bounds.overlaps(other.bbox) for other in ax.figure.axes
+        ):
+            legend = ax.legend(title=title, reverse=True, ncols=columns)
+            _shorten_legend_labels(legend, ax.bbox.width * 0.8)
+        legend.set_in_layout(True)
+        return
+    if bounds.width <= ax.bbox.width / 2 and bounds.height <= ax.bbox.height:
+        legend.set_in_layout(True)
+        return
+
+    # Below the chart, use the full width to keep the legend as short as possible.
+    bottom_columns = min(entries, max(1, int(columns * ax.bbox.width / bounds.width)))
+    bottom = ax.xaxis.get_tightbbox()
+    offset = bottom.y0 - ax.bbox.y0 if bottom is not None else 0
+    below_options = dict(
+        title=title,
+        reverse=True,
+        ncols=bottom_columns,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0),
+        bbox_transform=offset_copy(ax.transAxes, y=offset, units="dots"),
+    )
+    below_bounds = ax.legend(**below_options).get_window_extent()
+    if below_bounds.width > ax.bbox.width or below_bounds.height > ax.bbox.height / 2:
+        legend = ax.legend(**side_options, ncols=columns)
+        _shorten_legend_labels(legend, ax.bbox.width / 2)
+        if legend.get_window_extent().width <= ax.bbox.width / 2:
+            return
+        ax.legend(**below_options)
+
+    if standalone and below_bounds.height >= ax.bbox.height:
+        # A tall, wide legend needs extra space. Respect caller-owned figures.
+        fig = ax.figure
+        fig.set_figwidth(fig.get_figwidth() + bounds.width / fig.dpi)
+        ax.legend(**side_options, ncols=columns)
+
+
 def plot_stacked_bar(
     data: pd.DataFrame,
     x: str,
@@ -455,6 +570,12 @@ def plot_stacked_bar(
     """
     Plot a stacked bar chart showing the distribution of a categorical variable,
     either in percentage or actual counts.
+
+    The legend follows the stack from top to bottom. It uses multiple columns
+    for tall legends and can move below the plot for wide labels. Long labels
+    may be abbreviated with "..." to fit. A standalone figure can grow wider
+    if the legend would crowd the plot below. On fixed subplots the legend can
+    stay inside the axes when there is insufficient room on the right.
 
     Parameters:
         ax (matplotlib.axes.Axes, optional): Axes to draw on. By default, create a standalone figure.
@@ -627,6 +748,7 @@ def plot_stacked_bar(
         data_to_plot.rename(columns=label_dict, inplace=True)
 
     # Plotting
+    standalone = ax is None
     if ax is None:
         fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
     else:
@@ -641,9 +763,9 @@ def plot_stacked_bar(
     ax.set_title(title)
     ax.set_xlabel(xlabel or x)
     ax.set_ylabel(y_label)
-    ax.legend(title=y if not label_dict else "")
     ax.grid(True, axis="y")
     ax.tick_params(axis="x", labelrotation=xticklabel_rotation)
+    _set_stacked_bar_legend(ax, y if not label_dict else "", standalone=standalone)
 
     # Add statistical test annotation if requested
     if show_stat_test and "stat_test" in results:
@@ -1092,6 +1214,11 @@ def plot_stacked_bar_over_time(
     Plot a stacked bar chart showing the distribution of a categorical variable over time,
     either in percentage or actual counts.
 
+    The legend follows the stack from top to bottom on the right. It uses
+    multiple columns for tall legends and can move below the plot for wide
+    labels. Long labels may be abbreviated with "..." to fit. The figure can
+    grow wider if the legend would crowd the plot below.
+
     Parameters:
         data (pd.DataFrame): Input DataFrame.
         x (str): Name of the datetime column.
@@ -1154,8 +1281,8 @@ def plot_stacked_bar_over_time(
     ax.set_title(title)
     ax.set_xlabel(x_label)
     ax.set_ylabel(y_label)
-    ax.legend(title=y if not label_dict else "")
     ax.grid(True, axis="y")
+    _set_stacked_bar_legend(ax, y if not label_dict else "", standalone=True)
 
     return fig, ax
 

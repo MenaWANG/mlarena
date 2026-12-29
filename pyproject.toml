@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "mlarena"
-version = "0.6.1"
+version = "0.6.2"
 description = "An algorithm-agnostic machine learning toolkit for model training, diagnostics and optimization"
 authors = ["Mena Wang <ningwang25@gmail.com>"]
 readme = "README.md"
@@ -41,6 +41,7 @@ jupyter = ">=1.0.0"
 ipython = ">=7.27.0"
 sphinx = ">=4.1.2"
 sphinx-rtd-theme = ">=0.5.2"
+myst-parser = ">=4,<6"
 twine = ">=3.4.2"
 build = ">=0.7.0"
 pytest = ">=7.0.0"

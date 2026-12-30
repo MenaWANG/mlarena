@@ -52,18 +52,18 @@ The concepts and methodologies behind MLArena:
 
 ## Installation
 
-MLArena **0.6.3** requires Python **3.10–3.13** and **MLflow >=3.0.1,<4**.
+MLArena **0.6.4** requires Python **3.10–3.13** and **MLflow >=3.0.1,<4**.
 
 Install in a compatible python environment, including Databricks serverless:
 
 ```python
-%pip install mlarena==0.6.3
+%pip install mlarena==0.6.4
 ```
 
 On [Databricks ML Runtime >=17.3](https://docs.databricks.com/aws/en/release-notes/runtime/17.3lts-ml), you can install MLArena using the bundled dependencies，provided they meet its version requirements.
 
 ```python
-%pip install mlarena==0.6.3 --no-deps
+%pip install mlarena==0.6.4 --no-deps
 ```
 For MLflow 2.x, install MLArena **0.5.2 or earlier** and retain your existing dependency pins.
 
@@ -91,7 +91,7 @@ Train and evaluate models quickly with `mlarena`'s default preprocessing pipelin
 
 #### Classification Models
 
-![Classification Model Performance](https://raw.githubusercontent.com/MenaWANG/mlarena/master/docs/images/model_performance_classification.png)    
+![Classification Model Performance](https://raw.githubusercontent.com/MenaWANG/mlarena/master/docs/images/model_performance_classification_reports_with%20one%20liner.png)
 
 #### Regression Models
 
@@ -109,7 +109,7 @@ One liner to create global and local explanation based on SHAP that will work ac
 ### Hyperparameter Optimization
 `mlarena` offers iterative hyperparameter tuning with cross-validation for robust results and parallel coordinates visualization for search space diagnostics. See [2.advanced_usage.ipynb](https://github.com/MenaWANG/mlarena/blob/master/examples/2.advanced_usage.ipynb) for more.
 
-![Hyperparameter Search Space](https://raw.githubusercontent.com/MenaWANG/mlarena/master/docs/images/parallel_coordinates.png)
+![Parallel coordinates for 500 tuning trials, colored by penalized AUC](https://raw.githubusercontent.com/MenaWANG/mlarena/master/docs/images/parallel_coordinates_hd.png)
 
 ### Plotting Utility Functions 
 
@@ -129,6 +129,39 @@ One liner to create global and local explanation based on SHAP that will work ac
 
 #### `plot_metric_event_over_time` for timeseries trends and events
 ![plot_metric_event_over_time](https://raw.githubusercontent.com/MenaWANG/mlarena/master/docs/images/plot_metric_event_over_time.png)
+
+### Statistical Utility Functions
+
+The [statistics notebook](https://github.com/MenaWANG/mlarena/blob/master/examples/3.utils_stats.ipynb) shows how to compare groups, choose stratifiers, draw a sample and calculate thresholds.
+
+#### `stratified_sample` for drawing a proportional sample and checking how well it represents the population
+![stratified_sample](https://raw.githubusercontent.com/MenaWANG/mlarena/master/docs/images/stratified_sample_log1p.png)
+
+#### Group comparisons and stratification
+
+- `compare_groups()` tests differences in numeric and categorical outcomes and reports effect sizes for each variable.
+- `add_stratified_groups()` assigns rows to two groups while preserving the mix of selected categories as closely as possible.
+- `optimize_stratification_strategy()` compares candidate combinations of stratifiers and ranks them by how well they balance the target metrics.
+
+#### A/B test planning
+
+The [power analysis notebook](https://github.com/MenaWANG/mlarena/blob/master/examples/5.case_power_analysis.ipynb) walks through numeric outcomes and conversion rates. Use the numeric functions for differences in means and the proportion functions for differences in rates.
+
+| Question | Numeric outcome | Proportion |
+| --- | --- | --- |
+| How much power does a planned test have? | `power_analysis_numeric()` | `power_analysis_proportion()` |
+| How many observations do I need for a target power? | `sample_size_numeric()` | `sample_size_proportion()` |
+| What is the smallest effect I can detect at a given sample size and power? | `mde_numeric()` | `mde_proportion()` |
+
+#### Help your model find the true signal
+
+Inspired by Cook’s distance, `calculate_cooks_d_like_influence()` uses an algorithm-agnostic approach to identify influential training observations. It refits the model without each observation and measures the mean squared change in predictions across the full dataset.
+
+The diagnostic plots show where high-scoring observations fall in the target distribution and how they relate to individual features. Use them to decide which observations warrant further investigation.
+
+![The 50 most influential observations in a synthetic housing dataset, highlighted in red](https://raw.githubusercontent.com/MenaWANG/mlarena/master/docs/images/calculate_cooks_d_like_influence.png)
+
+For more on the method, see [Help Your Model Learn the True Signal](https://towardsdatascience.com/help-your-model-learn-the-true-signal/) in *Towards Data Science*.
 
 ### Data Utilities
 
@@ -222,7 +255,7 @@ Some handy utilities for data validation, cleaning and manipulations. Pls see [3
   - Group comparison and sampling
     - `compare_groups`: Statistical testing across groups with visualization
     - `add_stratified_groups`: Create balanced groups with stratification
-    - `stratified_sample`: Draw a proportional sample without replacement and compare it with the population
+    - `stratified_sample`: Draw a proportional sample without replacement and compare it with the population using optional log1p axes for numeric measures
     - `optimize_stratification_strategy`: Find optimal stratification columns
   - Power analysis and sample size calculation
     - `power_analysis_numeric`: Power calculation for t-tests

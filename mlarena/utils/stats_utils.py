@@ -7,6 +7,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
+from matplotlib.ticker import (
+    FixedLocator,
+    Locator,
+    StrMethodFormatter,
+    SymmetricalLogLocator,
+)
 from matplotlib.transforms import Bbox
 from sklearn.metrics import mean_squared_error
 from sklearn.model_selection import train_test_split
@@ -555,6 +561,30 @@ def _set_comparison_title(ax: plt.Axes, text: str, status: Optional[str]) -> Non
     )
 
 
+class _Log1pLocator(Locator):
+    """Choose original-unit ticks for the current panel height on each draw."""
+
+    def __call__(self) -> np.ndarray:
+        bottom, top = self.axis.get_view_interval()
+        space = max(1, self.axis.get_tick_space())
+        # Matplotlib budgets two label heights per tick. Check the closest
+        # pair in log1p space too, since the gaps near zero are smaller.
+        label_height = (np.log1p(top) - np.log1p(bottom)) / (2 * space)
+        for subs in ([1, 2, 5], [1, 5], [1]):
+            locator = SymmetricalLogLocator(base=10, linthresh=1, subs=subs)
+            ticks = locator.tick_values(bottom, top)
+            ticks = ticks[(ticks >= bottom) & (ticks <= top)]
+            gaps = np.diff(np.log1p(ticks))
+            if len(ticks) <= space and np.all(gaps >= label_height):
+                return ticks
+
+        # Thin the powers of ten only after dropping intermediate ticks.
+        # FixedLocator keeps zero. Skip 1 if it would collide with zero.
+        if len(ticks) > 1 and ticks[0] == 0 and np.log1p(ticks[1]) < label_height:
+            ticks = np.delete(ticks, 1)
+        return FixedLocator(ticks, nbins=space).tick_values(bottom, top)
+
+
 def _plot_stratified_mean(
     values: pd.Series,
     sample_positions: np.ndarray,
@@ -562,6 +592,7 @@ def _plot_stratified_mean(
     panel: plt.Axes,
     mean_bounds: pd.Series,
     status: Optional[str],
+    log1p_scale: bool,
 ) -> plt.Figure:
     data = _stratified_plot_data(values, sample_positions).dropna(subset=["value"])
     title = f"{values.name} · Mean\nPopulation {mean['population_value']:,.4g}"
@@ -581,6 +612,9 @@ def _plot_stratified_mean(
         title += "\nResampling range unavailable"
     fig = plt.Figure(figsize=(10, 6), constrained_layout=True)
     for ax in (fig.subplots(), panel):
+        if log1p_scale:
+            # Let autoscaling apply margins in log1p space, including at zero.
+            ax.set_yscale("function", functions=(np.log1p, np.expm1))
         put.plot_box_scatter(
             data,
             "source",
@@ -595,6 +629,15 @@ def _plot_stratified_mean(
             show_mean=True,
         )
         ax.set_xlabel("")
+        if log1p_scale:
+            ax.set_ylabel(f"{values.name} (log1p scale)")
+            bottom, top = ax.get_ylim()
+            if values.max() == 0:
+                ax.set_yticks([0])
+            elif top >= 10 * max(1, bottom):
+                # Use decade ticks for long tails and linear ticks for narrow ranges.
+                ax.yaxis.set_major_locator(_Log1pLocator())
+                ax.yaxis.set_major_formatter(StrMethodFormatter("{x:,.6g}"))
         _set_comparison_title(ax, title, status)
     fig.draw_without_rendering()
     put._set_scatter_opacity(fig.axes[0])
@@ -610,6 +653,7 @@ def stratified_sample(
     random_seed: Optional[int] = 42,
     visualize: bool = False,
     n_resamples: int = 10_000,
+    log1p_scale: Union[bool, str, Sequence[str]] = False,
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     """
     Draw a proportional stratified random sample and compare it to the population.
@@ -655,6 +699,13 @@ def stratified_sample(
         Number of reference draws shared by all checks when visualizing.
         Each draw contains ``n`` rows. If the quotas allow only one possible
         sample, the report evaluates it once.
+    log1p_scale : bool, str or sequence of str, default=False
+        With ``visualize=True``, use a log1p vertical scale for all numeric
+        key measures (``True``) or only the named measures. For example,
+        ``log1p_scale=["spend_90d"]`` spreads out low values and includes zero.
+        Tick labels, box plots, means, reference ranges and report tables
+        use original units. A measure with negative values keeps a linear
+        axis and raises a warning.
 
     Returns
     -------
@@ -695,7 +746,8 @@ def stratified_sample(
     ValueError
         If the requested sample size is out of range, n_resamples is not a
         positive integer, or the column names
-        are missing, repeated, or ambiguous.
+        are missing, repeated, or ambiguous. Named log1p scales must refer
+        to numeric key measures.
 
     Examples
     --------
@@ -738,6 +790,27 @@ def stratified_sample(
         raise ValueError(
             "Stratifiers and key measures must have unique population columns"
         )
+
+    numeric_cols = (
+        population[measure_cols]
+        .select_dtypes(
+            include=[np.number], exclude=[np.complexfloating, np.timedelta64]
+        )
+        .columns
+    )
+    if isinstance(log1p_scale, (bool, np.bool_)):
+        log1p_cols = set(numeric_cols) if log1p_scale else set()
+    else:
+        names = [log1p_scale] if isinstance(log1p_scale, str) else log1p_scale
+        if not isinstance(names, Sequence) or not all(
+            isinstance(c, str) for c in names
+        ):
+            raise ValueError(
+                "log1p_scale must be a boolean or numeric key measure names"
+            )
+        log1p_cols = set(names)
+        if len(log1p_cols) != len(names) or not log1p_cols.issubset(numeric_cols):
+            raise ValueError("log1p_scale must name distinct numeric key measures")
 
     # Group by integer codes so missing levels and joint labels are preserved
     # independently of the DataFrame index or string representations.
@@ -785,17 +858,19 @@ def stratified_sample(
         strata = strata.add_prefix("stratifier:")
     strata = pd.concat([strata, stratum_counts], axis=1)
 
-    numeric_cols = (
-        population[measure_cols]
-        .select_dtypes(
-            include=[np.number], exclude=[np.complexfloating, np.timedelta64]
-        )
-        .columns
-    )
     figure = None
     figures = {}
     checks = {}
     if visualize:
+        for col in numeric_cols:
+            if col in log1p_cols and (population[col] < 0).any():
+                warnings.warn(
+                    f"{col!r} contains negative values. Using a linear scale "
+                    "instead of log1p.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                log1p_cols.remove(col)
         categorical_cols = list(
             dict.fromkeys(
                 stratifier_cols
@@ -902,6 +977,7 @@ def stratified_sample(
                         panels[key],
                         mean_bounds.loc[col],
                         checks[key]["status"],
+                        log1p_scale=col in log1p_cols,
                     )
         else:
             levels = _stratified_sample_level_counts(values, sample_positions)

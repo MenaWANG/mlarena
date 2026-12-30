@@ -1,6 +1,6 @@
 # MLArena
 
-> Version: 0.6.3 | License: MIT | Python: 3.10–3.13
+> Version: 0.6.4 | License: MIT | Python: 3.10–3.13
 > An algorithm-agnostic machine learning toolkit for model training, diagnostics, and optimization. Built on `mlflow.pyfunc`, it provides a unified interface for any scikit-learn compatible model across classification and regression tasks.
 
 ## Quick Install
@@ -9,7 +9,7 @@ For the complete guide and API reference, see the
 [MLArena documentation](https://menawang.github.io/mlarena/).
 
 ```bash
-pip install mlarena==0.6.3
+pip install mlarena==0.6.4
 ```
 
 ## Public API
@@ -111,7 +111,7 @@ from mlarena.utils import plot_box_scatter, is_primary_key, compare_groups
 |---|---|
 | `compare_groups(df, ...)` | Statistical testing across groups with visualization |
 | `add_stratified_groups(df, ...)` | Create balanced groups with stratification |
-| `stratified_sample(population, n=n, stratifiers=cols, key_measures=None, random_seed=42)` | Draws `n` rows without replacement using proportional quotas across one or more stratifiers. Returns `(sample, report)`. Use a fixed seed to reproduce the draw and `report["strata"]` to compare planned and actual counts. |
+| `stratified_sample(population, n=n, stratifiers=cols, key_measures=None, random_seed=42, visualize=False, n_resamples=10_000, log1p_scale=False)` | Draws `n` rows without replacement using proportional quotas across one or more stratifiers. Returns `(sample, report)`. Use a fixed seed to reproduce the draw and `report["strata"]` to compare planned and actual counts. |
 | `optimize_stratification_strategy(df, ...)` | Find optimal stratification columns |
 | `calculate_threshold_stats(...)` | Threshold statistics for classification |
 | `calculate_group_thresholds(...)` | Per-group threshold calculation |
@@ -205,6 +205,7 @@ best_pipeline = results["best_pipeline"]
 - **Breaking change (0.5.2)**: `ML_PIPELINE` was removed (deprecated since v0.3.0). Use `MLPipeline` instead.
 - **Plotting** — `evaluate()` and `tune()` default to `visualize=True`. In headless environments, set `visualize=False` or configure `matplotlib.use("Agg")` before import.
 - **Stratified sampling** — `stratified_sample()` defaults to `visualize=False`, which skips resampling and leaves `report["checks"]` empty. Set `visualize=True` to display the figure and populate the checks. In numeric panels, points show individual population and sample values, diamonds mark their means, and the title compares the sample mean with the central 95% of resampled means. The default is `n_resamples=10_000`. If only one sample is possible, the function evaluates it once.
+- **Log1p axes** — For long-tailed, nonnegative measures, use `visualize=True, log1p_scale=["spend_90d"]` to scale selected columns, a single column name for one measure, or `True` for all numeric key measures. Zero stays at zero. A column containing negatives uses a linear axis and emits a warning. Compute the arithmetic mean first. The diamond's height is `log1p(mean)`, while tick labels, quartiles, resampled means and all report tables use the original units.
 - **MLflow**: `evaluate(..., log_model=True)` and `tune(..., log_best_model=True)` require an **active MLflow run**. Both methods are safe by default (`log_model=False`, `log_best_model=False`). Pass `log_best_model=True` if you explicitly want tuning-time MLflow logging.
 - **Column order**: `predict()` auto-reorders columns to match training order and raises a `KeyError` if expected columns are missing.
 - **SHAP dependency**: `explain_case()` and `explain_dependence()` raise a warning and return early if `explain_model()` has not been called first.

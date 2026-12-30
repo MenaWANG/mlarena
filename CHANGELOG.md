@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.4] - 2026-12-31
+
+### Added
+
+- `stratified_sample()` accepts `log1p_scale` for numeric panels when `visualize=True`. Set log1p_scale to a column name or a list of column names from key_measures to scale selected numeric measures. Set it to True to scale all numeric key measures. The default is `False`. The scale preserves zero and spreads out low values in long-tailed distributions. A measure with negative values stays on a linear scale and issues a warning.
+- The sampling report computes each arithmetic mean in the original units, then positions its diamond at `log1p(mean)` on a scaled axis. Tick labels, quartiles, resampled mean intervals and `report["checks"]` use the original units. See the [stratified sampling example](examples/3.utils_stats.ipynb).
+
+### Changed
+
+- Updated the README examples with high-resolution evaluation reports, SHAP plots, a parallel coordinates chart from 500 tuning trials, time series plots and primary key diagnostics. Added a side-by-side comparison of linear and log1p scales.
+
 ## [0.6.3] - 2026-12-30
 
 ### Changed

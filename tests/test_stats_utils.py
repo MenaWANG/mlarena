@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 from mlarena.utils.plot_utils import _scatter_opacity
 from mlarena.utils.stats_utils import (
@@ -552,6 +553,161 @@ class TestStratifiedSample:
             plt.close(report["figure"])
             for panel in report["figures"].values():
                 plt.close(panel)
+
+    def test_log1p_scale_preserves_zero_and_original_statistics(self):
+        population = pd.DataFrame(
+            {
+                "region": ["East", "West"] * 5,
+                "spend_90d": pd.Series(
+                    [0, 0, 1, 2, 5, 10, 20, 100, 1000, pd.NA], dtype="Float64"
+                ),
+                "minutes": np.arange(10),
+            }
+        )
+        options = dict(
+            n=6,
+            stratifiers="region",
+            key_measures=["spend_90d", "minutes"],
+            visualize=True,
+            n_resamples=20,
+        )
+        sample, linear = stratified_sample(population, **options)
+        scaled_sample, scaled = stratified_sample(
+            population, **options, log1p_scale=["spend_90d"]
+        )
+        try:
+            pd.testing.assert_frame_equal(sample, scaled_sample)
+            for key in ("strata", "stratifiers", "measures", "checks"):
+                pd.testing.assert_frame_equal(linear[key], scaled[key])
+            for report in (linear, scaled):
+                report["figure"].canvas.draw()
+                assert report["figure"].axes[2].get_yscale() == "linear"
+                assert (
+                    report["figures"]["measure:minutes"].axes[0].get_yscale()
+                    == "linear"
+                )
+            assert linear["figure"].axes[1].get_yscale() == "linear"
+            for ax in (
+                scaled["figure"].axes[1],
+                scaled["figures"]["measure:spend_90d"].axes[0],
+            ):
+                assert "log1p" in ax.get_ylabel()
+                values = np.array([0, 1, 10, 100])
+                np.testing.assert_allclose(
+                    ax.yaxis.get_transform().transform(values), np.log1p(values)
+                )
+                assert set(values).issubset(ax.get_yticks())
+                assert ax.get_ylim()[0] <= 0
+                for points, data in zip(ax.collections, (population, sample)):
+                    np.testing.assert_allclose(
+                        points.get_offsets()[:, 1],
+                        data["spend_90d"].dropna().to_numpy(dtype=float),
+                    )
+                    expected = _scatter_opacity(
+                        ax, points.get_offsets(), points.get_sizes()[0]
+                    )
+                    assert points.get_alpha() == pytest.approx(expected)
+                diamonds = [line for line in ax.lines if line.get_marker() == "D"]
+                assert [line.get_ydata()[0] for line in diamonds] == pytest.approx(
+                    [population["spend_90d"].mean(), sample["spend_90d"].mean()]
+                )
+                for box, data in zip(ax.patches, (population, sample)):
+                    ys = box.get_path().vertices[:, 1]
+                    assert [ys.min(), ys.max()] == pytest.approx(
+                        data["spend_90d"].quantile([0.25, 0.75]).to_numpy()
+                    )
+        finally:
+            for report in (linear, scaled):
+                plt.close(report["figure"])
+                for figure in report["figures"].values():
+                    plt.close(figure)
+
+    @pytest.mark.parametrize("maximum", [1_000, 1_000_000, 1_000_000_000])
+    def test_log1p_ticks_fit_panel_height_and_preserve_decades(self, maximum):
+        population = pd.DataFrame({"region": ["A", "B", "A"], "spend": [0, 1, maximum]})
+        _, report = stratified_sample(
+            population,
+            n=2,
+            stratifiers="region",
+            key_measures="spend",
+            visualize=True,
+            n_resamples=5,
+            log1p_scale=True,
+        )
+        combined = report["figure"]
+        standalone = report["figures"]["measure:spend"]
+        try:
+            for figure in (combined, standalone):
+                canvas = FigureCanvasAgg(figure)
+                ax = figure.axes[-1]
+                counts = []
+                for height in (3.5, 8):
+                    figure.set_figheight(height)
+                    canvas.draw()
+                    labels = ax.get_yticklabels()
+                    bounds = [label.get_window_extent() for label in labels]
+                    assert all(a.y1 <= b.y0 for a, b in zip(bounds, bounds[1:]))
+                    assert 0 in ax.get_yticks()
+                    counts.append(len(labels))
+                assert counts[1] > counts[0]
+                assert {1, 10, 100}.issubset(ax.get_yticks())
+        finally:
+            plt.close(combined)
+            for panel in report["figures"].values():
+                plt.close(panel)
+
+    def test_log1p_all_numeric_keeps_negative_measure_linear(self):
+        population = pd.DataFrame(
+            {"region": ["A", "B"] * 2, "spend": [0] * 4, "net": [-1, 0, 1, 4]}
+        )
+        with pytest.warns(UserWarning, match="net.*negative.*linear"):
+            _, report = stratified_sample(
+                population,
+                n=2,
+                stratifiers="region",
+                key_measures=["spend", "net"],
+                visualize=True,
+                n_resamples=5,
+                log1p_scale=True,
+            )
+        try:
+            _, spend, net = report["figure"].axes
+            assert spend.get_yscale() == "function"
+            assert spend.get_yticks().tolist() == [0]
+            assert net.get_yscale() == "linear"
+            assert report["figures"]["measure:net"].axes[0].get_yscale() == "linear"
+            assert report["figures"]["measure:spend"].axes[0].get_yscale() == "function"
+        finally:
+            plt.close(report["figure"])
+            for figure in report["figures"].values():
+                plt.close(figure)
+
+    def test_log1p_single_column_without_visualization(self):
+        population = pd.DataFrame({"region": ["East", "West"], "spend": [0, 100]})
+        _, report = stratified_sample(
+            population,
+            n=2,
+            stratifiers="region",
+            key_measures="spend",
+            log1p_scale="spend",
+        )
+        assert report["figure"] is None
+        assert report["checks"].empty
+        assert report["measures"].loc[0, "population_value"] == 50
+
+    @pytest.mark.parametrize(
+        "scale", ["missing", "region", "flag", ["spend", "spend"], 1]
+    )
+    def test_log1p_scale_requires_distinct_numeric_key_measures(self, scale):
+        population = pd.DataFrame({"region": ["A"], "spend": [0], "flag": [True]})
+        with pytest.raises(ValueError, match="log1p_scale"):
+            stratified_sample(
+                population,
+                n=1,
+                stratifiers="region",
+                key_measures=["spend", "flag"],
+                log1p_scale=scale,
+            )
 
     def test_titles_for_matching_shares_absent_true_and_missing_sample_values(self):
         population = pd.DataFrame(

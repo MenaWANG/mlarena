@@ -86,3 +86,38 @@ MLflow's loaded wrapper requires pandas `category` columns to be converted to
 Data, plotting, statistics, model diagnostics, and I/O helpers are available
 independently of `MLPipeline`. Browse the [API reference](api.rst) for parameters
 and returns, and the [notebooks](examples.md) for worked examples.
+
+### Compare a stratified sample with its population
+
+Use `stratified_sample()` to draw rows without replacement using proportional
+quotas for each combination of stratifiers. For a long-tailed measure such as
+spending, a few large values can compress most observations near the bottom
+of a linear plot. A log1p axis spreads out small values and preserves zero.
+
+```python
+from mlarena.utils import stratified_sample
+
+sample, report = stratified_sample(
+    population,
+    n=10_000,
+    stratifiers=["region", "customer_tier"],
+    key_measures=["spend_90d", "avg_session_minutes"],
+    visualize=True,
+    log1p_scale=["spend_90d"],
+)
+```
+
+The spending axis uses `log1p(x) = ln(1 + x)` and session duration stays linear.
+Pass a column name or a sequence of names to select numeric key measures.
+`True` selects all numeric key measures and the default `False` keeps all
+axes linear. A selected measure containing negative values keeps a linear
+axis and emits a warning.
+
+The function computes the arithmetic mean first and plots the diamond at
+`log1p(mean)`. Tick labels, quartiles and the central 95% interval of resampled
+means use the original units. The scale applies to both the combined report
+and the individual figure in `report["figures"]["measure:spend_90d"]`.
+The selected rows and the values in `report["measures"]` and
+`report["checks"]` stay the same for a fixed seed.
+
+![Linear and log1p axes for the same sample and population, including zero spending](images/stratified_sample_log1p.png)
